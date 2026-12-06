@@ -74,7 +74,7 @@ const MISSION_DEFS = [
   {id:'A02',rank:'A',text:'Iスピンダブルを消す',kind:'spinClear',spinPieces:['I'],size:2,target:1},
   {id:'A03',rank:'A',text:'S/Zスピンダブルを2回連続で消す',kind:'consecutiveSpinClear',pieces:['S','Z'],size:2,target:2},
   {id:'A04',rank:'A',text:'L/Jスピンダブルを2回連続で消す',kind:'consecutiveSpinClear',pieces:['L','J'],size:2,target:2},
-  {id:'A05',rank:'A',text:'カラークリアを決める',kind:'colorClear',target:1},
+  {id:'A05',rank:'A',text:'ゴミだけが残るカラークリアを決める',kind:'colorClear',target:1},
   {id:'A06',rank:'A',text:'40ライン消す',kind:'lines',target:40},
   {id:'A07',rank:'A',text:'1コンボ内にスピンを4回決める',kind:'spinsInCombo',target:4},
   {id:'A08',rank:'A',text:'1列目または10列目中央のTスピンダブル/トリプルを消す',kind:'tSpinCentered',target:1}

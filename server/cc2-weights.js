@@ -1,10 +1,10 @@
 // ── Cold Clear 2 bot 評価 weights の動的パッチ ──────────────────────
 //
-// Cold Clear 2 の TBP プロトコルには weights を渡す手段が無い
+// TBP プロトコル自体には weights を渡す手段が無い
 // （rules/start/suggest/play のみ。config 等の未知タグは無視される）。
-// そのため、wasm のデータセクションに include_str! で埋め込まれた
-// BotConfig の default.json を**同一バイト長**で書き換えて bot 毎に
-// 評価関数を変える。
+// native バイナリでは -c config.json に適用済み JSON を渡し、
+// wasm ではデータセクションに埋め込まれた default.json を
+// **同一バイト長**で書き換えて bot 毎に評価関数を変える。
 //
 // ⚠ Rust 側で JSON の合計バイト数がハードコードされているため、
 //   パッチ後の JSON は元と必ず同じバイト数にすること。
@@ -153,6 +153,18 @@ function buildPatch(ov) {
   return buf;
 }
 
+// native バイナリの -c オプション用に、weights 適用済み config JSON を作る。
+function configJson(ov) {
+  if (!CONFIG_SPANS.length) return null;
+  const m = normalizeMultipliers(ov);
+  if (m.b2b === 1 && m.combo === 1 && m.tspin === 1 && m.attack === 1) return null;
+  const span = CONFIG_SPANS[0];
+  let cfg;
+  try { cfg = JSON.parse(BASE_BYTES.toString('utf8', span.start, span.end)); } catch (e) { return null; }
+  if (!applyMultipliers(cfg, m)) return null;
+  return JSON.stringify(cfg, null, 2);
+}
+
 // wasm バイト列にパッチを書き込む（同一長スペーンのみ）。
 // 引数・戻り値とも Uint8Array。入力は書き換えない。
 function applyWeightsPatch(u8, patchBuf) {
@@ -179,5 +191,5 @@ function roomConfig(rs) {
 
 module.exports = {
   ROOM_SETTING_KEYS, GLUE, GLUE_PATCHED, BASE_BYTES, CONFIG_SPANS,
-  buildPatch, applyWeightsPatch, roomConfig,
+  buildPatch, applyWeightsPatch, configJson, roomConfig,
 };

@@ -3,7 +3,6 @@ const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
 const fs = require('fs');
-const vm = require('vm');
 const { spawnSync } = require('child_process');
 const discordNotify = require('./discord-notify');
 require('dotenv').config();
@@ -20,13 +19,11 @@ const { PuyoBot, bind: bindPuyoBot } = require('./puyo-bot.js');
 const cc2Weights = require('./cc2-weights');
 const { MISSION_DEFS } = require('../public/missions.js');
 
-// ── Cold Clear 2 bot engine (server-side WASM) ──────────────────────
-// coldclear2-standalone.html 内蔵の Rust→WASM Cold Clear 2 bot を
-// サーバー側 Node で駆動する。worker グルーは cc2-weights.js が HTML から
-// 抽出し、ボット毎に独立した vm コンテキストで起動する（globalThis.log の衝突回避）。
-// weights（B2B/combo/Tスピン/ライン消去の重要度）は同モジュールが wasm 内蔵
-// default.json を同一バイト長で書き換えて反映する。
-const CC2_GLUE_CACHE = cc2Weights.GLUE;
+// ── Cold Clear 2 bot engine (native cc2-loadtest) ───────────────────
+// cc2-loadtest の ColdClear2Bot（TBP/native バイナリ）をボット毎に起動する。
+// weights（B2B/combo/Tスピン/ライン消去の重要度）は cc2-weights.js が
+// native の -c config として渡す。
+const { NativeCC2Engine } = require('./cc2-native');
 
 // CC2(TBP) のピースセル定義（viewer の PIECE_CELLS と同一）。y は上向き。
 const CC2_PIECE_CELLS = {
@@ -38,6 +35,7 @@ const CC2_PIECE_CELLS = {
   S: [[-1,0],[0,0],[0,1],[1,1]],
   Z: [[-1,1],[0,1],[0,0],[1,0]],
 };
+const CC2_PIECE_LETTERS = new Set(Object.keys(CC2_PIECE_CELLS));
 function cc2RotateCell(x, y, orientation) {
   switch (orientation) {
     case 'north': return [x, y];
@@ -45,76 +43,6 @@ function cc2RotateCell(x, y, orientation) {
     case 'south': return [-x, -y];
     case 'west': return [-y, x];
     default: return null;
-  }
-}
-
-class CC2Engine {
-  constructor(botName, cfg) {
-    this.botName = botName;
-    // cfg: cc2Weights.roomConfig() の結果（weights パッチ + 変更検知用 sig）
-    this.cfg = cfg || null;
-    this.cfgSig = (cfg && cfg.sig) || '';
-    this.bornAt = Date.now();
-    this.out = [];
-    this.ready = false;
-    this.errored = null;
-    this.sandbox = null;
-    this._init();
-  }
-  _init() {
-    if (!CC2_GLUE_CACHE) { this.errored = 'glue not available'; return; }
-    const wantPatch = !!(this.cfg && this.cfg.patchBuf && cc2Weights.GLUE_PATCHED);
-    try {
-      // 重要: CC2 glue はグローバル self/globalThis を前提にし、WASM から self.postMessage / globalThis.log を呼ぶ。
-      // vm コンテキストでは sandbox オブジェクト自身を self/globalThis にしないと unreachable になる。
-      const sb = {};
-      sb.self = sb; sb.globalThis = sb; sb.window = sb;
-      const push = (m) => { if (typeof m === 'string') { try { m = JSON.parse(m); } catch(e){} } this.out.push(m); };
-      sb.postMessage = push;
-      // glue/WASM may call globalThis.log
-      sb.log = (m) => { try { if (m && typeof m === 'object') push(m); } catch(e){} };
-      sb.console = console; sb.WebAssembly = WebAssembly; sb.TextDecoder = TextDecoder; sb.TextEncoder = TextEncoder;
-      sb.atob = (s) => Buffer.from(s, 'base64').toString('binary');
-      sb.btoa = (s) => Buffer.from(s, 'binary').toString('base64');
-      sb.crypto = require('crypto').webcrypto || { getRandomValues: (a) => { require('crypto').randomFillSync(a); return a; } };
-      sb.performance = (typeof performance !== 'undefined' ? performance : { now: () => Date.now() });
-      sb.queueMicrotask = (fn) => Promise.resolve().then(fn);
-      sb.setTimeout = setTimeout; sb.clearTimeout = clearTimeout; sb.setInterval = setInterval; sb.clearInterval = clearInterval;
-      sb.Promise = Promise; sb.Date = Date; sb.Math = Math; sb.JSON = JSON; sb.Array = Array; sb.Object = Object;
-      sb.Uint8Array = Uint8Array; sb.ArrayBuffer = ArrayBuffer; sb.Float64Array = Float64Array; sb.Int8Array = Int8Array;
-      sb.Uint16Array = Uint16Array; sb.Uint32Array = Uint32Array; sb.Int32Array = Int32Array; sb.Float32Array = Float32Array; sb.DataView = DataView;
-      sb.Error = Error; sb.TypeError = TypeError; sb.RangeError = RangeError; sb.Symbol = Symbol;
-      sb.Number = Number; sb.String = String; sb.Boolean = Boolean; sb.RegExp = RegExp; sb.Map = Map; sb.Set = Set;
-      sb.isNaN = isNaN; sb.parseInt = parseInt; sb.parseFloat = parseFloat; sb.isFinite = isFinite; sb.decodeURIComponent = decodeURIComponent; sb.encodeURIComponent = encodeURIComponent;
-      sb.fetch = (typeof fetch !== 'undefined' ? fetch : async () => { throw new Error('no fetch'); });
-      // GLUE_PATCHED path references __cc2PatchWasm; always define it.
-      sb.__cc2PatchWasm = (u8) => (wantPatch && this.cfg && this.cfg.patchBuf ? cc2Weights.applyWeightsPatch(u8, this.cfg.patchBuf) : u8);
-      // self/globalThis/log must point at sandbox for glue/WASM
-      sb.globalThis = sb; sb.self = sb;
-      this.sandbox = sb;
-      const ctx = vm.createContext(sb);
-      vm.runInContext(wantPatch ? cc2Weights.GLUE_PATCHED : CC2_GLUE_CACHE, ctx, { filename: 'cc2-worker.js' });
-    } catch (e) {
-      this.errored = String(e);
-      console.warn(`[CC2] init failed for ${this.botName}:`, e.message);
-    }
-  }
-  isReady() { return this.ready; }
-  checkReady() {
-    if (this.ready || this.errored) return this.ready;
-    const err = this.out.find(o => o.type === '__worker_error');
-    if (err) { this.errored = err.message || 'worker error'; return false; }
-    this.ready = this.out.some(o => o.type === '__worker_ready');
-    if (this.ready) this.out = this.out.filter(o => o.type !== 'info' && o.type !== '__worker_ready' && o.type !== 'ready');
-    return this.ready;
-  }
-  send(msg) {
-    if (this.sandbox && this.sandbox.onmessage) this.sandbox.onmessage({ data: msg });
-  }
-  takeSuggestion() {
-    const i = this.out.findIndex(o => o.type === 'suggestion');
-    if (i < 0) return null;
-    return this.out.splice(i, 1)[0];
   }
 }
 
@@ -135,6 +63,8 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 app.use(express.static(path.join(__dirname, '../public')));
+app.use('/background', express.static(path.join(__dirname, '../background')));
+app.use('/depth', express.static(path.join(__dirname, '../depth')));
 
 // ── Training data helpers ─────────────────────────────────────────
 const trainingDataDir = path.join(__dirname, '../training_data');
@@ -195,6 +125,9 @@ const QP_CLIMB_COLORS = ['#06d6a0','#7ef7c0','#ffbe0b','#ff9f1c','#ff5e00','#ff2
 function qpLevelColor(level){ const l=Math.max(1,Math.min(11,level|0)); return QP_CLIMB_COLORS[l-1]; }
 
 function qpIsQuickRoom(room){ return !!(room && room.quickPlayMode); }
+function qpIsRankedRoom(room){ return !!(room && room.rankedMode); }
+
+const GAME_COUNTDOWN_MS = 3700;
 
 // ── DUO MODE (ペア登頂) ────────────────────────────────────────────
 // duo: 自分＋companion bot がチーム。攻撃は floor(x/2)（x>0 のとき最小1）。
@@ -206,11 +139,21 @@ function qpHardDuoFrozen(room){
   const members = comp ? [...room.players, comp] : room.players.slice();
   return members.some(m => !m.alive);
 }
-function qpDuoAttack(room, x){ if (x <= 0) return x; if (qpIsDuo(room)) return Math.max(1, Math.floor(x / 2)); return x; }
+// hard duoの凍結はduoメンバー（人間ペア/companion）だけに適用する。
+// プールのボットは独立して登り続ける（人間が落ちてもmが止まらない）。
+function qpHardDuoFrozenFor(room, p){
+  if (!qpHardDuoFrozen(room)) return false;
+  return qpIsDuoMember(room, p);
+}
+// duo: メンバーの火力を半分にする（切り上げ。1→1）。最後に適用する。
+function qpDuoAttack(room, x){ if (x <= 0) return x; if (qpIsDuo(room)) return Math.ceil(x / 2); return x; }
 // duoの相方companion bot（いなければnull）
 function qpGetCompanion(room){ return (room && room.bots || []).find(b => b._qpCompanion) || null; }
 // duoメンバー（人間 or companion）か？
 function qpIsDuoMember(room, p){ return !!(p && qpIsDuo(room) && (!p.isBot || p._qpCompanion)); }
+// プレイヤーのMOD/モード設定の影響を受けないQPプールのボット（duo相方は除外）
+function qpIsNeutralBot(room, p){ return !!(qpIsQuickRoom(room) && p && p.isBot && !p._qpCompanion); }
+function qpIsNeutralBotId(room, id){ return !!(qpIsQuickRoom(room) && id && room.bots && room.bots.some(b => b.id === id && !b._qpCompanion)); }
 // duoメンバーの相方を返す（人間ペア優先、なければcompanion）
 function qpHasHumanPair(room){ return !!(room && room._qpPartner && Object.keys(room._qpPartner).length >= 2); }
 function qpGetHumanPartner(room, id){
@@ -382,8 +325,208 @@ function saveUserSettings(name, data){
   }catch(e){ console.warn('[user_settings] save failed:', e.message); }
 }
 
+const RANK_TABLE = [
+  {rank:'D',  targetTR:0,     actualTR:0,       apm:6.88,  pps:0.71, vs:14.13, points:3},
+  {rank:'D+', targetTR:800,   actualTR:399.19,  apm:9.35,  pps:0.79, vs:19.37, points:3},
+  {rank:'C-', targetTR:1300,  actualTR:997.68,  apm:10.73, pps:0.82, vs:22.17, points:3},
+  {rank:'C',  targetTR:2000,  actualTR:1899.47, apm:12.87, pps:0.88, vs:26.87, points:3},
+  {rank:'C+', targetTR:3000,  actualTR:2828.61, apm:14.73, pps:0.95, vs:31.09, points:3},
+  {rank:'B-', targetTR:4200,  actualTR:3900.89, apm:16.86, pps:1.00, vs:35.84, points:3},
+  {rank:'B',  targetTR:5700,  actualTR:5340.23, apm:19.45, pps:1.07, vs:41.47, points:3},
+  {rank:'B+', targetTR:7400,  actualTR:6982.60, apm:21.91, pps:1.13, vs:46.94, points:3},
+  {rank:'A-', targetTR:9000,  actualTR:8674.02, apm:25.10, pps:1.20, vs:53.74, points:3},
+  {rank:'A',  targetTR:10500, actualTR:10326.55,apm:28.72, pps:1.27, vs:61.49, points:3},
+  {rank:'A+', targetTR:12000, actualTR:11951.14,apm:33.57, pps:1.37, vs:71.87, points:3},
+  {rank:'S-', targetTR:13800, actualTR:13772.62,apm:39.67, pps:1.47, vs:84.63, points:5},
+  {rank:'S',  targetTR:15200, actualTR:15216.24,apm:47.05, pps:1.60, vs:99.60, points:5},
+  {rank:'S+', targetTR:16500, actualTR:16617.07,apm:57.13, pps:1.75, vs:120.20,points:5},
+  {rank:'SS', targetTR:18000, actualTR:18294.19,apm:72.75, pps:1.98, vs:151.25,points:5},
+  {rank:'U',  targetTR:20000, actualTR:20489.16,apm:98.94, pps:2.36, vs:203.40,points:7},
+  {rank:'X',  targetTR:22500, actualTR:22947.78,apm:139.69,pps:2.94, vs:283.48,points:7},
+  {rank:'X+', targetTR:24000, actualTR:24209.98,apm:184.10,pps:3.49, vs:366.75,points:7}
+];
+const rankDataDir = path.join(__dirname, '../rank_data');
+function rankDataFile(name){
+  const safe = String(name || 'PLAYER').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+  return path.join(rankDataDir, `rank_${safe}.json`);
+}
+function rankForTR(tr){
+  const value = Number.isFinite(Number(tr)) ? Number(tr) : 0;
+  let idx = 0;
+  for (let i = 0; i < RANK_TABLE.length; i++) if (value >= RANK_TABLE[i].targetTR) idx = i;
+  return Object.assign({}, RANK_TABLE[idx], {index:idx, next:RANK_TABLE[idx+1] || null});
+}
+function rankTRToM(tr){
+  const value = Number.isFinite(Number(tr)) ? Number(tr) : 0;
+  return Math.max(0, Math.min(1000, Math.round(value / 24)));
+}
+const RANK_BOT_VS_PER_PPS = Number(process.env.RANK_BOT_VS_PER_PPS) || 50;
+function rankBotSpec(tr){
+  const info = rankForTR(tr);
+  const next = info.next;
+  const span = next ? Math.max(1, next.targetTR - info.targetTR) : 1;
+  const t = next ? (tr - info.actualTR) / span : 0;
+  const scale = Math.max(1, Math.min(1.05, 1 + t));
+  const targetVs = info.vs * scale;
+  const targetApm = info.apm * scale;
+  const rankPps = Math.max(0.05, Math.min(4.0, targetVs / RANK_BOT_VS_PER_PPS));
+  return {
+    tr, rank:info.rank, points:info.points, level:5, kind:'coldclear',
+    botPps:rankPps, rankPps, targetVs, targetApm
+  };
+}
+function rankedBotTRs(){
+  const out = [];
+  for (let i = 0; i < 30; i++) out.push(Math.round((i / 29) * 24000));
+  return out;
+}
+function rankCreateOpponent(room, playerTR, internalRate){
+  const rate = Math.max(0, Math.min(1500, Number(internalRate) || 0));
+  const lower = 200 + rate * 3;
+  const upper = 200 + rate * 5;
+  let pool = rankedBotTRs().filter(cur => cur >= playerTR - lower && cur <= playerTR + upper);
+  if (!pool.length) {
+    pool = rankedBotTRs().sort((a,b) => Math.abs(a - playerTR) - Math.abs(b - playerTR)).slice(0, 5);
+  }
+  const candidates = pool;
+  const tr = candidates[Math.floor(Math.random() * candidates.length)];
+  const key = `BOT_${rankForTR(tr).rank}`;
+  const saved = ensureRankBotData(key, tr);
+  const spec = rankBotSpec(saved.tr);
+  spec.name = `🏆${spec.rank}`;
+  const bot = new BotPlayer(makeBotId(), spec.name, spec.level, room._rid, new Bag(room.bagSeed), null, spec.kind, spec.botPps);
+  bot._rankBotKey = key;
+  bot._rankSpec = spec;
+  bot._rankTR = saved.tr;
+  bot.targetVs = spec.targetVs;
+  bot.startStatsTimer();
+  return bot;
+}
+function loadRankData(name){
+  const data = {name, tr:2000, internalRate:100, matches:0, wins:0, losses:0, history:[]};
+  try{
+    if(!fs.existsSync(rankDataDir))fs.mkdirSync(rankDataDir,{recursive:true});
+    const raw = JSON.parse(fs.readFileSync(rankDataFile(name),'utf8'));
+    for (const key of ['tr','internalRate','matches','wins','losses']) {
+      const n = Number(raw && raw[key]);
+      if (Number.isFinite(n)) data[key] = n;
+    }
+    if (raw && typeof raw.name === 'string' && raw.name) data.name = raw.name;
+    if (raw && Array.isArray(raw.history)) data.history = raw.history.filter(h => h && typeof h === 'object').slice(-5);
+  }catch(e){}
+  data.tr = Math.max(0, data.tr);
+  data.internalRate = Math.max(0, Math.min(1500, data.internalRate));
+  return data;
+}
+function saveRankData(name, data){
+  try{
+    if(!fs.existsSync(rankDataDir))fs.mkdirSync(rankDataDir,{recursive:true});
+    fs.writeFileSync(rankDataFile(name), JSON.stringify(data));
+  }catch(e){ console.warn('[rank_data] save failed:', e.message); }
+}
+function rankHistorySummary(history){
+  const recent = (Array.isArray(history) ? history : []).filter(h => h && typeof h === 'object').slice(-5);
+  if (!recent.length) return {count:0, vs:0, pps:0, apm:0};
+  const avg = key => recent.reduce((sum, h) => sum + (Number(h[key]) || 0), 0) / recent.length;
+  return {count:recent.length, vs:avg('vs'), pps:avg('pps'), apm:avg('apm')};
+}
+function listRankData(){
+  let files = [];
+  try {
+    if (!fs.existsSync(rankDataDir)) fs.mkdirSync(rankDataDir, {recursive:true});
+    files = fs.readdirSync(rankDataDir);
+  } catch(e) { return []; }
+  const entries = [];
+  for (const file of files) {
+    const match = /^rank_(.+)\.json$/.exec(file);
+    if (!match || match[1].startsWith('BOT_')) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(rankDataDir, file), 'utf8'));
+      if (!raw || typeof raw !== 'object') continue;
+      const name = (typeof raw.name === 'string' && raw.name) ? raw.name : match[1];
+      const tr = Math.max(0, Number(raw.tr) || 0);
+      entries.push({
+        name,
+        tr,
+        rank: rankForTR(tr).rank,
+        matches: Math.max(0, Number(raw.matches) || 0),
+        wins: Math.max(0, Number(raw.wins) || 0),
+        losses: Math.max(0, Number(raw.losses) || 0),
+        recent: rankHistorySummary(raw.history)
+      });
+    } catch(e){}
+  }
+  entries.sort((a,b) => b.tr - a.tr || b.matches - a.matches || a.name.localeCompare(b.name));
+  return entries;
+}
+function ensureRankBotData(key, tr){
+  const data = loadRankData(key);
+  if (data.matches === 0) {
+    data.tr = Math.max(0, tr);
+    data.internalRate = Math.max(0, Math.min(1500, Math.round(tr / 10)));
+    saveRankData(key, data);
+  }
+  return data;
+}
+function applyRankAbandon(name){
+  const before = loadRankData(name);
+  const after = Object.assign({}, before);
+  after.name = name;
+  after.tr = Math.max(0, before.tr - 200);
+  after.matches = before.matches + 1;
+  after.losses = before.losses + 1;
+  saveRankData(name, after);
+  return {before, after, delta:after.tr - before.tr, rank:rankForTR(after.tr).rank};
+}
+function penalizeRankedLeave(room, player){
+  if (!qpIsRankedRoom(room) || !player || !room.pointMatch || room.rankResultApplied) return null;
+  room.rankResultApplied = true;
+  const result = applyRankAbandon(player.name);
+  io.to(room._rid).emit('ranked_abandon', result);
+  return result;
+}
+function applyRankResult(name, won, opponentTR, matchInfo){
+  const before = loadRankData(name);
+  const opponent = Number(opponentTR) || 0;
+  const expected = 1 / (1 + Math.pow(10, (opponent - before.tr) / 400));
+  const info = matchInfo || {};
+  const scoreFor = Math.max(0, Number(info.scoreFor) || 0);
+  const scoreAgainst = Math.max(0, Number(info.scoreAgainst) || 0);
+  const target = Math.max(1, Number(info.target) || 3);
+  const margin = won ? scoreFor - scoreAgainst : scoreAgainst - scoreFor;
+  const dominance = Math.max(0, Math.min(1, (margin - 1) / 2));
+  const series = Math.min(1, (won ? scoreFor : scoreAgainst) / target);
+  const pressure = won ? 1.25 - expected * 0.5 : 0.75 + expected * 0.5;
+  const trGapBonus = won ? Math.min(300, Math.max(0, opponent - before.tr) / 12) : 0;
+  const raw = won
+    ? (100 + before.internalRate * 0.9) * pressure + dominance * 300 + series * 80 + trGapBonus
+    : -(100 + before.internalRate) * pressure * (0.75 + dominance * 0.5);
+  const delta = Math.round(Math.max(won ? 100 : -2000, Math.min(won ? 2000 : -100, raw)));
+  const after = Object.assign({}, before);
+  after.name = name;
+  after.tr = Math.max(0, before.tr + delta);
+  const rateGain = Math.round((won ? 1 : -1) * (10 + dominance * 160));
+  after.internalRate = Math.max(0, Math.min(1500, before.internalRate + rateGain));
+  after.matches = before.matches + 1;
+  if (won) after.wins = before.wins + 1; else after.losses = before.losses + 1;
+  if (info.stats) {
+    const stats = info.stats;
+    after.history = [...(Array.isArray(before.history) ? before.history : []), {
+      timestamp: Date.now(),
+      vs: Math.max(0, Number(stats.vs) || 0),
+      pps: Math.max(0, Number(stats.pps) || 0),
+      apm: Math.max(0, Number(stats.apm) || 0),
+      tr: after.tr,
+      rank: rankForTR(after.tr).rank,
+      won: !!won
+    }].slice(-5);
+  }
+  saveRankData(name, after);
+  return {before, after, expected, delta, rank:rankForTR(after.tr).rank, scoreFor, scoreAgainst, target};
+}
+
 // ── クライム状態 ─────────────────────────────────────────────────
-function qpInitState(){ return { m: 0, climbLevel: 1, climbXp: 0, targetId: null, mFromLines: 0, mLinesTotal: 0, lastXpGain: 0, xpEarnedThisLevel: false, xpDecayPauseUntil: 0, dropPenalty: 0 }; }
+function qpInitState(){ return { m: 0, climbLevel: 1, climbXp: 0, targetId: null, mFromLines: 0, mFromLinesOwn: 0, mLinesTotal: 0, lastXpGain: 0, xpEarnedThisLevel: false, xpDecayPauseUntil: 0, dropPenalty: 0, leaderWin: 0, leaderLastSend: 0, leaderFxUntil: 0, leaderKeepMark: 0, leaderWhiteMark: 0 }; }
 
 const QP_MISSION_GOALS = [
   [{letter:'F',count:1}],
@@ -556,12 +699,14 @@ function qpGetRankList(room) {
       m: Math.round(st.m * 10) / 10,
       level: st.climbLevel,
       xp: Math.round(st.climbXp * 10) / 10,
-      clearGain: Math.round((st.mFromLines || 0) * 10) / 10,
+      clearGain: Math.round(((qp.players[p.id] && qp.players[p.id].mFromLinesOwn !== undefined) ? qp.players[p.id].mFromLinesOwn : (st.mFromLines || 0)) * 10) / 10,
       fallRate: Math.round(qpDropFall(st.m) * 100) / 100,
       penaltyMult: Math.round(qpDropPenaltyMult(room, p) * 100) / 100,
       dropMode: !!(room.roomSettings && room.roomSettings.dropMode),
       color: qpLevelColor(st.climbLevel),
       targetedBy,
+      rank: room.rankedMode ? ((p.isBot && p._rankSpec && p._rankSpec.rank) || (p.isBot ? null : rankForTR(loadRankData(p.name).tr).rank)) : null,
+      tr: room.rankedMode ? ((p.isBot && p._rankTR) || (p.isBot ? 0 : loadRankData(p.name).tr)) : null,
       alive: !!p.alive,
       partnerId,
       targetId: st.targetId || null,
@@ -584,9 +729,12 @@ function qpAddXpAndLevel(room, pid, gain) {
   const p = allPlayers(room).find(x => x.id === pid);
   const st = qp.useGauge ? qpUseGauge(room, p) : qp.players[pid];
   if (!st) return;
-  // expert mode: climb speedに貢献するXPは0.7倍
-  if (room.roomSettings && room.roomSettings.expertMode) gain *= 0.7;
-  const maxLevel = qpIsDuoHard(room) ? 4 : 11;
+  // expert/drop mode: climb speedに貢献するXPは0.7倍（QPプールのボットはモードの影響を受けない）
+  const modePenalty = !!(room.roomSettings && (room.roomSettings.expertMode || room.roomSettings.dropMode)) && !qpIsNeutralBot(room, p);
+  if (modePenalty) gain *= 0.7;
+  // hard duo: レベル上限4はduoメンバー（自分と相方）だけ。他の人も11まで上げられる。
+  const duoMember = qpIsDuoMember(room, p);
+  const maxLevel = (qpIsDuoHard(room) && duoMember) ? 4 : 11;
   // レベルが上がるほど獲得XP倍率を下げる: (21 - level) / 20（Lv1=1.0 … Lv11=0.5）
   gain *= (21 - Math.min(st.climbLevel, maxLevel)) / 20;
   st.climbXp += gain;
@@ -606,6 +754,23 @@ function qpAddXpAndLevel(room, pid, gain) {
 // XP12でclimbLevel+1（時間経過減少を無視した純粋な貢献12ラインで1レベル）
 // 引数: lines = m上昇の対象ライン数（送信した攻撃）/ xpLines = XP加算の対象ライン数（省略時は lines）
 //   ── 相殺分は m には一切寄与しない（全モード共通）。XPは非エキスパートのみ相殺分も寄与する。
+// ── LEADER窓: ライン送信で稼いだmを1秒窓に蓄積し、50を超えるたび+10m＆演出（発動でリセット） ──
+function qpLeaderWindowAdd(room, p, st, gain, pid){
+  st.leaderWin = (st.leaderWin || 0) + gain;
+  if (st.leaderWin >= QP_LEADER_M) {
+    st.leaderWin = 0;
+    st.leaderKeepMark = 0;
+    const qp = qpEnsureState(room);
+    const ownFire = qp.players[pid];
+    st.leaderWhiteMark = ownFire ? (ownFire.mFromLinesOwn !== undefined ? ownFire.mFromLinesOwn : (ownFire.mFromLines || 0)) : 0;
+    st.leaderFxUntil = Date.now() + 10000; // LEADER状態: 10秒間
+    st.m += 10;
+    const ids = (qp.useGauge && qpIsDuoMember(room, p))
+      ? allPlayers(room).filter(x => qpIsDuoMember(room, x) && x.alive).map(x => x.id)
+      : [pid];
+    io.to(room._rid).emit('qp_leader', { ids, m: Math.round(st.m * 10) / 10 });
+  }
+}
 function qpGainLines(room, pid, lines, xpLines) {
   const mLineCount = Math.max(0, lines || 0);
   const xpLineCount = Math.max(0, (xpLines === undefined ? lines : xpLines) || 0);
@@ -618,28 +783,69 @@ function qpGainLines(room, pid, lines, xpLines) {
   const duoMember = qpIsDuoMember(room, p);
   const mGainLines = duoMember ? qpDuoAttack(room, mLineCount) : mLineCount;
   const xpGainLines = duoMember ? qpDuoAttack(room, xpLineCount) : xpLineCount;
-  // QP: 送信したラインで上がる「高度m」。climb speed（=climbLevel, 1〜11）でスケール:
-  //   mGain = ライン数 × (climbLevel + 2) / 3
+  // QP: 送信したラインで上がる「高度m」。climb speed（=climbLevel, 1〜11）を1〜3倍に変換:
+  //   multiplier = 1 + (climbLevel - 1) / 5   (Lv1=1x … Lv11=3x)
+  //   mGain = ライン数 × multiplier
   // クライムレベルは今回のXP加算前の値を使う（消した時点のclimb speedを反映）。
   const cs = st.climbLevel;
+  const speedMul = 1 + (Math.max(1, Math.min(11, cs)) - 1) / 5;
   if (xpGainLines > 0) qpAddXpAndLevel(room, pid, xpGainLines);
-  if (qpHardDuoFrozen(room)) return;
-  const mGain = mGainLines * (cs + 2) / 3;
+  if (qpHardDuoFrozenFor(room, p)) return;
+  const mGain = mGainLines * speedMul * (Date.now() < (st.leaderFxUntil || 0) ? 1.25 : (1/1.1)); // 全体1.1で割る（LEADER状態中は1.25倍で割らない）
   const mBefore = st.m;
   st.m += mGain;
   st.mFromLines = (st.mFromLines || 0) + mGain;
-  // 累計ライン送信ボーナス: 通常は30ラインごと、expert modeでは15ラインごとに (climb speed+2)/3*10 をmに加算（人間・bot共通）。
+  const ownSt = qp.players[pid];
+  if (ownSt) ownSt.mFromLinesOwn = (ownSt.mFromLinesOwn || 0) + mGain;
+  // ── LEADER: 白い数字（1秒窓でライン送信して稼いだm。1秒送らないとリセット）が50を超えるたび
+  //    +10m＆演出。発動で窓カウンタをリセットするので重ねがけは発生しない ──
+  {
+    const nowW = Date.now();
+    if (nowW - (st.leaderLastSend || 0) > 1500) st.leaderWin = 0; // 1.5秒ラインを送らないとリセット
+    st.leaderLastSend = nowW;
+    // LEADER状態中は白い数字（自分のライン送信で稼いだ累計m）が前回から40以上伸びるごとに
+    // 切れるまでのタイマーを10秒にリセット（効果延長）
+    const ownSt2 = qp.players[pid];
+    const ownGain2 = ownSt2 ? (ownSt2.mFromLinesOwn !== undefined ? ownSt2.mFromLinesOwn : (ownSt2.mFromLines || 0)) : 0;
+    if (nowW < (st.leaderFxUntil || 0) && ownGain2 - (st.leaderWhiteMark || 0) >= 30) {
+      st.leaderWhiteMark = ownGain2;
+      st.leaderFxUntil = nowW + 10000;
+      const ids = (qp.useGauge && qpIsDuoMember(room, p))
+        ? allPlayers(room).filter(x => qpIsDuoMember(room, x) && x.alive).map(x => x.id)
+        : [pid];
+      io.to(room._rid).emit('qp_leader', { ids, m: Math.round(st.m * 10) / 10, extend: true });
+    }
+    qpLeaderWindowAdd(room, p, st, mGain, pid);
+  }
+  // 累計ライン送信ボーナス: モードに関係なく40ラインごとに multiplier*10 をmに加算（人間・bot共通）。
+  // expert/drop modeではボーナス量を半減（QPプールのボットはモードの影響を受けない）。
   // climb speedは今回のXP加算前の値(cs)を使う。
   const beforeTotal = st.mLinesTotal || 0;
   st.mLinesTotal = beforeTotal + mLineCount;
-  const bonusStep = (room.roomSettings && room.roomSettings.expertMode) ? 15 : 30;
+  const bonusStep = 40;
   const crossed = Math.floor(st.mLinesTotal / bonusStep) - Math.floor(beforeTotal / bonusStep);
   if (crossed > 0) {
-    const bonus = crossed * (cs + 2) / 3 * 10;
-    st.m += bonus;
-    st.mFromLines = (st.mFromLines || 0) + bonus;
-    // 画面に「bonus!」を表示するためクライアントへ通知（人間のみ。botはsocketが無く無害）
-    try { io.to(pid).emit('qp_line_bonus', { m: bonus }); } catch(e){}
+    const expert = !!(room.roomSettings && room.roomSettings.expertMode);
+    const dropRoom = !!(room.roomSettings && room.roomSettings.dropMode);
+    const bonus = crossed * speedMul * 10 * (((expert || dropRoom) && !qpIsNeutralBot(room, p)) ? 0.5 : 1);
+    // bonus判定から2〜6秒後にmを上げる（加点演出も同じタイミングで通知）
+    const delay = 2000 + Math.floor(Math.random() * 4001);
+    setTimeout(() => {
+      const pNow = allPlayers(room).find(x => x.id === pid);
+      const stNow = qpEnsureState(room).useGauge ? qpUseGauge(room, pNow) : qpEnsureState(room).players[pid];
+      if (!stNow) return;
+      const bMul = Date.now() < (stNow.leaderFxUntil || 0) ? 1.25 : (1/1.1);
+      const bAdd = bonus * bMul;
+      stNow.m += bAdd;
+      stNow.mFromLines = (stNow.mFromLines || 0) + bAdd;
+      const ownNow = qpEnsureState(room).players[pid];
+      if (ownNow) ownNow.mFromLinesOwn = (ownNow.mFromLinesOwn || 0) + bAdd;
+      if (qpDropActive(room, pNow)) {
+        stNow.dropPenalty = Math.max(0, (stNow.dropPenalty || 0) - bonus / 30);
+      }
+      qpLeaderWindowAdd(room, pNow, stNow, bonus, pid);
+      try { io.to(pid).emit('qp_line_bonus', { m: bonus }); } catch(e){}
+    }, delay);
   }
   // drop mode: 上昇 m/10 だけペナルティ倍率を下げる（最小0）
   if (qpDropActive(room, p)) {
@@ -673,6 +879,7 @@ function qpReviveMember(room, id){
   if (qpReviveDisabled(room)) return;
   const p = allPlayers(room).find(x => x.id === id);
   if (!p || p.alive) return;
+  if (room._qpMissions) delete room._qpMissions[id];
   const reviveSeed = Math.floor(Math.random()*1000000);
   if (p.isBot) {
     if (p.stop) p.stop();
@@ -699,19 +906,35 @@ function qpAssignTargets(room) {
   const pM = (o) => (qp.useGauge ? (qpUseGauge(room, o) || {}) : (qp.players[o.id] || {})).m || 0;
   for (const p of alive) {
     const st = qp.players[p.id];
+    if (!st) continue;
     const myM = pM(p);
-    // 自分より真に高いmを持つ相手だけが候補（同値以下には攻撃しない）／ duoではチーム同士を除外
-    const cands = alive.filter(o => o.id !== p.id && !qpIsTeammate(room, p, o) && pM(o) > myM);
-    if (!cands.length) { st.targetId = null; continue; }
-    // m差が大きいほど選ばれやすい重み
-    const weights = cands.map(o => Math.max(1, pM(o) - myM));
-    let r = Math.random() * weights.reduce((s, w) => s + w, 0);
-    let chosen = cands[0];
-    for (let i = 0; i < cands.length; i++) {
-      r -= weights[i];
-      if (r <= 0) { chosen = cands[i]; break; }
+    // 自分より上でも下でも対象にする
+    // duo: ペア（人間+companion / 人間+人間）は1つのターゲット実体として扱う
+    const cands = [];
+    for (const o of alive) {
+      if (o.id === p.id || qpIsTeammate(room, p, o)) continue;
+      if (cands.some(c => c.id === o.id || qpIsTeammate(room, c, o))) continue;
+      cands.push(o);
     }
-    st.targetId = chosen.id;
+    if (!cands.length) { st.targetId = null; continue; }
+    const above = cands.filter(o => pM(o) > myM);
+    const below = cands.filter(o => pM(o) <= myM);
+    // 上の層を基本にしつつ、一定確率で下の層も狙う（10体中3〜4体が下層を標的にする程度）
+    let pool = above.length ? above : cands;
+    if (below.length && (!above.length || Math.random() < QP_TARGET_LOWER_RATIO)) pool = below;
+    // ターゲット重み付き抽選は一時廃止（全候補から均等に選ぶ）。戻す場合は QP_TARGET_WEIGHTED を true に
+    if (QP_TARGET_WEIGHTED) {
+      const weights = pool.map(o => { const d = pM(o) - myM; return d > 0 ? Math.max(1, d) : 1; });
+      let r = Math.random() * weights.reduce((s, w) => s + w, 0);
+      let chosen = pool[0];
+      for (let i = 0; i < pool.length; i++) {
+        r -= weights[i];
+        if (r <= 0) { chosen = pool[i]; break; }
+      }
+      st.targetId = chosen.id;
+    } else {
+      st.targetId = pool[Math.floor(Math.random() * pool.length)].id;
+    }
   }
 }
 
@@ -719,89 +942,141 @@ function qpTargetOf(room, pid) {
   const qp = qpEnsureState(room);
   const st = qp.players[pid];
   const alive = allPlayers(room).filter(p => p.alive);
-  // 通常は自分以上のmを持つ相手を狙う
+  // 割り当て済みの相手（自分より上でも下でも）を狙う
   if (st && st.targetId) {
     const t = allPlayers(room).find(x => x.id === st.targetId && x.alive);
     if (t) return t;
   }
-  // #1（自分以上のmが誰もいない）などで選べない場合は、生存しているプレイヤー/ボットからランダムに1人へ送る
-  // duoではチーム同士には送らない
+  // 選べない場合は、生存しているプレイヤー/ボットからランダムに1人へ送る
+  // duoではチーム同士には送らず、ペアは1つのターゲット実体として扱う
   const me = allPlayers(room).find(x => x.id === pid);
-  const others = alive.filter(p => p.id !== pid && !(me && qpIsTeammate(room, me, p)));
+  const others = [];
+  for (const o of alive) {
+    if (o.id === pid || (me && qpIsTeammate(room, me, o))) continue;
+    if (others.some(c => c.id === o.id || qpIsTeammate(room, c, o))) continue;
+    others.push(o);
+  }
   return others.length ? others[Math.floor(Math.random() * others.length)] : null;
+}
+
+function qpQueueBackfire(room, player, lines) {
+  const amount = Math.round(lines);
+  if (!room || !room.started || !player || amount <= 0) return;
+  if (player.isBot && typeof player.queueOjama === 'function' && typeof player.queueGarbage !== 'function') {
+    player.queueOjama(amount);
+    return;
+  }
+  if (player.isBot && typeof player.queueGarbage === 'function') {
+    player.queueGarbage(amount, player.id, 0, undefined, 0, qpGarbageSeriality(room, player));
+    return;
+  }
+  if (!room._qpPending) room._qpPending = {};
+  if (!room._qpPending[player.id]) room._qpPending[player.id] = [];
+  room._qpPending[player.id].push({ lines: amount, holeCol: Math.floor(Math.random() * COLS), seriality: qpGarbageSeriality(room, player), backfire: true });
+}
+
+// duo hard: 相方へのフレンドリーファイア（半分は切り上げ）。相殺分にも同じ処理を使う。
+function qpSendDuoFriendlyFire(room, fromId, lines, lockX, lockY){
+  if (!qpIsDuoHard(room) || !(lines > 0)) return;
+  const fromP = allPlayers(room).find(p => p.id === fromId);
+  if (!qpIsDuoMember(room, fromP)) return;
+  const partner = qpGetPartner(room, fromId);
+  if (!partner) return;
+  const target = qpTargetOf(room, fromId);
+  const ffLines = qpDuoAttack(room, lines);
+  if (partner.alive && (!target || partner.id !== target.id)) {
+    qpSendFriendlyFire(room, fromId, partner, ffLines, lockX, lockY);
+  } else if (!partner.alive) {
+    qpSendFriendlyFire(room, fromId, fromP, ffLines, lockX, lockY);
+  }
 }
 
 function qpSendLines(room, fromId, target, lines, clearRows, lockX, lockY) {
   const fromP = allPlayers(room).find(p => p.id === fromId);
   const duoMember = qpIsDuoMember(room, fromP);
-  // duo: メンバーの火力のみ半減（2人分のため）
-  const baseAttack = duoMember ? qpDuoAttack(room, lines) : lines;
+  // duo: メンバーの火力は「一番最後に」半減する（2人分のため）。
+  // ここでは半減前の数値で全MODを計算し、最後に切り上げで半分にする。
+  const baseAttack = lines;
   // ダブルガベージMOD: 「受け取るゴミの量」を2倍（受信側のMOD）
   const adj = adjustForTargetMod(room, target.id, baseAttack);
   const holes3 = 0;
   // duo: 攻撃側・受信側とも「実効100%」で、各メンバーがフルで受け取る → チーム合計=2xではなく、受信は1人1人に対し100%
-  // 受けるゴミ量の倍率: 1mで0.5倍、100m登るごとに現状の1.1倍（qpClimbGarbageMult）
+  // 受けるゴミ量の倍率: 1m=1倍 → 10000m=10倍（qpClimbGarbageMult。半分の0.5はQP_RECEIVE_DMG_MULTで別掛け）
   // QP: 受け取る火力は全体的に半分（QP_RECEIVE_DMG_MULT）
-  // expert mode: 受けるゴミブロックの倍率1.3倍 / ダブルガベージ×2は受信側MOD（receiveGarbageMultiplier）
-  const expertRecv = (room.roomSettings && room.roomSettings.expertMode) ? 1.3 : 1;
-  // drop mode: 高度mではなく降下ペナルティからの倍率を使う
-  const climbMult = qpDropActive(room, target) ? qpDropPenaltyMult(room, target) : qpClimbGarbageMult(room, target);
-  const receiveMult = receiveGarbageMultiplier(room, target.id) * climbMult * QP_RECEIVE_DMG_MULT * expertRecv;
-  const received = Math.max(1, Math.round(Math.max(1, adj) * receiveMult));
+  // drop mode: 受けるゴミは通常の2倍（高度倍率+降下ペナルティ倍率の両方を適用）
+  // expert mode: 受けるゴミは通常の1.5倍（1.3×1.5。QPプールのボットはモードの影響を受けない）
+  const expertRecv = (room.roomSettings && room.roomSettings.expertMode && !qpIsNeutralBot(room, target)) ? 1.5 : 1;
+  const dropRecv = qpDropActive(room, target) ? 2.0 : 0;
+  const recvBase = dropRecv > 0 ? dropRecv : expertRecv;
+  // drop mode: 降下ペナルティ倍率に加えて高度による倍率も適用する
+  const climbMult = qpDropActive(room, target) ? (qpClimbGarbageMult(room, target) * qpDropPenaltyMult(room, target)) : qpClimbGarbageMult(room, target);
+  const receiveMult = receiveGarbageMultiplier(room, target.id) * climbMult * QP_RECEIVE_DMG_MULT * recvBase;
+  // duo: 火力を半分にする（切り上げ。1→1）。
+  // 全MODは「半減前」の数値で計算し、半減は火力の最後の処理として行う。
+  const firepower = Math.max(1, adj);
+  const halved = duoMember ? qpDuoAttack(room, firepower) : firepower;
+  // duo は最低1行に固定しない（0＝何も送らない）
+  const received = duoMember ? Math.round(halved * receiveMult) : Math.max(1, Math.round(halved * receiveMult));
   // ぷよ参加者（bot/人間）には ojama として届ける
-  const targetPuyo = (room.playerModes && room.playerModes[target.id] === 'puyo')
-    || (target.isBot && typeof target.queueOjama === 'function' && typeof target.queueGarbage !== 'function');
-  if (targetPuyo && received > 0) {
-    // テトリス→ぷよは puyoPowerMult を反映（ぷよ→ぷよは等倍）
-    const senderPuyo = !!(room.playerModes && room.playerModes[fromId] === 'puyo')
-      || !!(fromP && fromP.isBot && typeof fromP.queueOjama === 'function' && typeof fromP.queueGarbage !== 'function');
-    const pm = (room.roomSettings && Number.isFinite(parseFloat(room.roomSettings.puyoPowerMult)))
-      ? parseFloat(room.roomSettings.puyoPowerMult) : 1.0;
-    const ojama = Math.max(1, Math.round(received * (senderPuyo ? 1 : pm)));
-    if (target.isBot && typeof target.queueOjama === 'function') {
-      target.queueOjama(ojama);
-    } else if (room.started) {
-      if (!room._qpPending) room._qpPending = {};
-      if (!room._qpPending[target.id]) room._qpPending[target.id] = [];
-      room._qpPending[target.id].push({ lines: ojama, holeCol: 0, seriality: qpGarbageSeriality(room, target), puyo: true });
-      if (!room._qpWin) room._qpWin = {};
-      let pwin = room._qpWin[target.id];
-      if (!pwin || Date.now() - pwin.start >= QP_GARBAGE_BATCH_SEC * 1000) {
-        pwin = { start: Date.now(), count: 0 };
-        room._qpWin[target.id] = pwin;
+  // duo: ペアを1つの被ターゲット実体として扱い、両メンバーへ同じ量を届ける
+  const senderPuyo = !!(room.playerModes && room.playerModes[fromId] === 'puyo')
+    || !!(fromP && fromP.isBot && typeof fromP.queueOjama === 'function' && typeof fromP.queueGarbage !== 'function');
+  const pm = (room.roomSettings && Number.isFinite(parseFloat(room.roomSettings.puyoPowerMult)))
+    ? parseFloat(room.roomSettings.puyoPowerMult) : 1.0;
+  const deliverTo = (rcpt) => {
+    if (received <= 0) return; // 丸めで0になった場合はゴミを送らない
+    const rcptPuyo = (room.playerModes && room.playerModes[rcpt.id] === 'puyo')
+      || (rcpt.isBot && typeof rcpt.queueOjama === 'function' && typeof rcpt.queueGarbage !== 'function');
+    if (rcptPuyo) {
+      // テトリス→ぷよは puyoPowerMult を反映（ぷよ→ぷよは等倍）
+      const ojama = Math.max(1, Math.round(received * (senderPuyo ? 1 : pm)));
+      if (rcpt.isBot && typeof rcpt.queueOjama === 'function') {
+        rcpt.queueOjama(ojama);
+      } else if (room.started) {
+        if (!room._qpPending) room._qpPending = {};
+        if (!room._qpPending[rcpt.id]) room._qpPending[rcpt.id] = [];
+        room._qpPending[rcpt.id].push({ lines: ojama, holeCol: 0, seriality: qpGarbageSeriality(room, rcpt), puyo: true });
+        if (!room._qpWin) room._qpWin = {};
+        let pwin = room._qpWin[rcpt.id];
+        if (!pwin || Date.now() - pwin.start >= QP_GARBAGE_BATCH_SEC * 1000) {
+          pwin = { start: Date.now(), count: 0 };
+          room._qpWin[rcpt.id] = pwin;
+        }
+        pwin.count += ojama;
       }
-      pwin.count += ojama;
+    } else if (rcpt.isBot && rcpt.queueGarbage) {
+      rcpt.queueGarbage(received, fromId, holes3, undefined, 0, qpGarbageSeriality(room, rcpt));
+    } else if (room.started) {
+      // 人間: このまま保留ブロックとして積む（1秒窓で10行以上のバースト時のみ警告してから投入、未満は即時投入・穴もそのまま）
+      if (!room._qpPending) room._qpPending = {};
+      if (!room._qpPending[rcpt.id]) room._qpPending[rcpt.id] = [];
+      // ダブルガベージMOD: キューに入る時点で2倍（1行のみの攻撃は来ない・穴は最低2行ごとにばらける）
+      const qLines = (!qpIsNeutralBotId(room, rcpt.id) && hasMod(room, rcpt.id, 'doubleGarbage')) ? received * 2 : received;
+      room._qpPending[rcpt.id].push({ lines: qLines, holeCol: Math.floor(Math.random()*COLS), seriality: qpGarbageSeriality(room, rcpt) });
+      if (!room._qpWin) room._qpWin = {};
+      let win = room._qpWin[rcpt.id];
+      if (!win || Date.now() - win.start >= QP_GARBAGE_BATCH_SEC * 1000) {
+        win = { start: Date.now(), count: 0 };
+        room._qpWin[rcpt.id] = win;
+      }
+      win.count += qLines;
     }
-  } else if (target.isBot && target.queueGarbage) {
-    target.queueGarbage(received, fromId, holes3, undefined, 0, qpGarbageSeriality(room, target));
-  } else if (room.started) {
-    // 人間: このまま保留ブロックとして積む（1秒窓で10行以上のバースト時のみ警告してから投入、未満は即時投入・穴もそのまま）
-    if (!room._qpPending) room._qpPending = {};
-    if (!room._qpPending[target.id]) room._qpPending[target.id] = [];
-    room._qpPending[target.id].push({ lines: received, holeCol: Math.floor(Math.random()*COLS), seriality: qpGarbageSeriality(room, target) });
-    if (!room._qpWin) room._qpWin = {};
-    let win = room._qpWin[target.id];
-    if (!win || Date.now() - win.start >= QP_GARBAGE_BATCH_SEC * 1000) {
-      win = { start: Date.now(), count: 0 };
-      room._qpWin[target.id] = win;
-    }
-    win.count += received;
-  }
+  };
+  deliverTo(target);
+  const targetPartner = qpGetPartner(room, target.id);
+  if (targetPartner && targetPartner.alive && targetPartner.id !== target.id) deliverTo(targetPartner);
 
   io.to(room._rid).emit('attack_sent', {
     fromId, toId: target.id, attack: received,
     clearRows: clearRows || [], lockX: lockX || 0, lockY: lockY || 0, cancelledByGarbage: 0
   });
-  // duo hard: 相方コンパニオンとの相互フレンドリーファイア
-  // 自分の攻撃の半分を、相方の盤面へ直列穴・待ちなしで即出現させる
-  if (qpIsDuoHard(room) && duoMember) {
-    const partner = qpGetPartner(room, fromId);
-    if (partner && partner.alive && partner.id !== target.id) {
-      qpSendFriendlyFire(room, fromId, partner, Math.max(1, Math.floor(lines / 2)), lockX, lockY);
-    } else if (partner && !partner.alive && fromP) {
-      qpSendFriendlyFire(room, fromId, fromP, Math.floor(lines / 2), lockX, lockY);
-    }
+  // バックファイア: 出した火力の100%を自分へ戻す（duoでも半減しない）
+  if (qpIsQuickRoom(room) && fromP && hasMod(room, fromId, 'backfire')) {
+    qpQueueBackfire(room, fromP, baseAttack);
   }
+  // duo hard: 相方コンパニオンとの相互フレンドリーファイア
+  // 自分の攻撃の半分を、相方の盤面へ直列穴・待ちなしで即出現させる（切り上げ。1→1）
+  qpSendDuoFriendlyFire(room, fromId, lines, lockX, lockY);
 }
 
 // duo hard: 相方へのフレンドリーファイア（直列穴・待ちなし即時）
@@ -813,10 +1088,19 @@ function qpSendFriendlyFire(room, fromId, target, lines, lockX, lockY){
   if (!lines || lines <= 0) return;
   lines = Math.max(1, Math.round(lines * qpHardDuoReceiveMult(room)));
   const hc = Math.floor(Math.random()*COLS);
-  // duo hard: 待ちなし・直列穴（前の穴の位置から連続）でクライアント直付け
+  // duo hard: 待ちなし・直列穴（前の穴の位置から連続、メッシネス/シリアリティに基づき確率でズレる）でクライアント直付け
   if (qpIsDuoHard(room)) {
-    // 直列: 前回送った穴と同じ列を使い続ける
-    let prevHole = (target._lastFfHoleCol !== undefined) ? target._lastFfHoleCol : hc;
+    const eventMessier = room._qpEventMessier;
+    const baseSeriality = qpGarbageSeriality(room, target); // 1.0(綺麗) ~ 0.3(ばらける)
+    // eventMessier > 0 の時は強制的にランダム、それ以外は baseSeriality の確率で前の穴を維持、それ以外はズレる
+    let prevHole;
+    if (eventMessier !== undefined && eventMessier !== null && eventMessier > 0) {
+      prevHole = hc; // イベントによる強制ばらけ
+    } else if (target._lastFfHoleCol !== undefined && Math.random() < baseSeriality) {
+      prevHole = target._lastFfHoleCol; // シリアリティ確率で前の穴を維持
+    } else {
+      prevHole = hc; // 新しいランダム穴（ズレ）
+    }
     target._lastFfHoleCol = prevHole;
   if (target.isBot && typeof target.queueOjama === 'function' && typeof target.queueGarbage !== 'function') {
     // ぷよボット: 行数を ojama に換算して直接渡す。
@@ -824,7 +1108,7 @@ function qpSendFriendlyFire(room, fromId, target, lines, lockX, lockY){
     const qpMult = (room.roomSettings && room.roomSettings.garbageMultiplier) || 2;
     target.queueOjama(Math.max(1, Math.floor(lines * qpMult)));
   } else if (target.isBot && target.queueGarbage) {
-      target.queueGarbage(lines, fromId, 0, prevHole, true);
+      target.queueGarbage(lines, fromId, 0, prevHole, true, qpGarbageSeriality(room, target));
     } else if (room.started) {
       if (room.playerModes && room.playerModes[target.id] === 'puyo') {
         io.to(target.id).emit('receive_puyo_ojama', { ojama: Math.max(1, lines), fromId });
@@ -832,7 +1116,7 @@ function qpSendFriendlyFire(room, fromId, target, lines, lockX, lockY){
       io.to(target.id).emit('receive_garbage', {
         lines, fromId, holeCol: prevHole, holes3: 0,
         targetMods: getModList(room, target.id), targetMod: (getModList(room, target.id)[0] || 'none'),
-        duoHardDirect: true
+        duoHardDirect: true, seriality: qpGarbageSeriality(room, target)
       });
       }
     }
@@ -853,7 +1137,8 @@ function qpSendFriendlyFire(room, fromId, target, lines, lockX, lockY){
     } else {
     io.to(target.id).emit('receive_garbage', {
       lines, fromId, holeCol: hc, holes3: 0,
-      targetMods: getModList(room, target.id), targetMod: (getModList(room,target.id)[0]||'none'), duoHard: true
+      targetMods: getModList(room, target.id), targetMod: (getModList(room,target.id)[0]||'none'), duoHard: true,
+      seriality: qpGarbageSeriality(room, target)
     });
     }
   }
@@ -864,7 +1149,7 @@ function qpSendFriendlyFire(room, fromId, target, lines, lockX, lockY){
 }
 
 // 保留ゴミを実際に相手の盤面キューへ投入（受け付けたブロックをそのまま・穴もそのまま）
-function qpFlushGarbage(room, targetId, lines, holeCol, seriality, isPuyo) {
+function qpFlushGarbage(room, targetId, lines, holeCol, seriality, isPuyo, backfire) {
   if (lines <= 0) return;
   // ぷよ参加者（bot/人間）には「おじゃま」として届ける。
   // テトリス用の receive_garbage を送っても puyo クライアントは消費しないため、
@@ -879,10 +1164,11 @@ function qpFlushGarbage(room, targetId, lines, holeCol, seriality, isPuyo) {
     return;
   }
   const hc = (holeCol === undefined || holeCol === null) ? Math.floor(Math.random() * COLS) : holeCol;
-  const ser = (seriality === undefined || seriality === null) ? QP_SERIAL_NATURAL : seriality;
+  const ser = (room && room._qpEventMessiness !== undefined && room._qpEventMessiness !== null) ? qpGarbageSeriality(room, tp) : ((seriality === undefined || seriality === null) ? QP_SERIAL_NATURAL : seriality);
   io.to(targetId).emit('receive_garbage', {
     lines, fromId: 'qp', holeCol: hc, holes3: 0, seriality: ser,
-    targetMods: getModList(room, targetId), targetMod: (getModList(room,targetId)[0]||'none')
+    targetMods: getModList(room, targetId), targetMod: (getModList(room,targetId)[0]||'none'),
+    backfire: !!backfire
   });
 }
 
@@ -892,37 +1178,70 @@ const QP_RETARGET_SEC = 10;
 const QP_GARBAGE_BATCH_SEC = 1;   // 1秒窓: この窓で10行以上なら警告、未満なら即時投入
 const QP_GARBAGE_WARN_MS = 3000;  // 10行以上のときの警告時間
 const QP_GARBAGE_WARN_MIN = 10;
-const QP_CLIMB_MULT_STEP = 100;         // 100m登るごとに
-const QP_CLIMB_MULT_BASE = 1.03;        // 受けるゴミの倍率を1.03倍していく
-const QP_CLIMB_MULT_AT_1M = 0.5;        // 1mのときの受けるゴミは0.5倍
+const QP_CLIMB_MULT_MAX_M = 10000;      // 受けるゴミの倍率は1m→10000mで成長する
+const QP_CLIMB_MULT_MAX = 10;           // 10000mで10倍（半分倍率0.5とは別に掛かる）
 const QP_XP_PER_LEVEL = 12;             // XP12でclimbLevel+1（純粋な貢献12ライン相当）
-const QP_TIME_DMG_MAX_MIN = 13;         // QP: この試合経過時間(分)で受信ダメージ倍率が最大(2.0)に達する
-const QP_TIME_DMG_MAX = 2.0;            // QP: 受信ダメージの時間倍率の上限（13分で2倍、以降2倍）
 const QP_RECEIVE_DMG_MULT = 0.5;        // QP: 受け取る火力（被弾量）を半分にする
+const QP_TARGET_WEIGHTED = true;         // ターゲット重み付き抽選（m差が大きい相手ほど狙われやすい）
+const QP_LEADER_M = 50;                 // LEADER発動: 白い数字（1秒窓のライン送信m）がこの値を超えるたび+10m＆演出
 const QP_SERIAL_FULL_M = 1000;          // このmでゴミが「そのまま出る」形になる
 const QP_SERIAL_NATURAL = 0.3;          // そのまま出るときの穴追従率（従来挙動）
 const QP_HARD_DUO_RECEIVE_BOOST = 1.25;
+const QP_TARGET_LOWER_RATIO = 0.25;     // QP: 下の層を標的にする割合（上に相手がいない場合は常に下を狙う）
 const QP_HARD_DUO_TIMELINE = [
-  { at: 60,  messiness: 5,  name: 'ゴミが少し荒れる',       message: '関係が停滞している...' },
-  { at: 90,  messiness: 15, name: 'ゴミが荒れる',           message: '不安が募っていく...' },
-  { at: 120, messiness: 30, name: 'ゴミがかなり荒れる',     message: '（{p2}）が放置されたと感じている...' },
-  { at: 150, messiness: 20, name: 'ゴミが少し綺麗になる',   message: '（{p1}）がうまく謝罪した...？' },
-  { at: 180, messiness: 0,  name: 'ゴミがかなり綺麗になる', message: '物事は元通り...！' },
-  { at: 210, messiness: 10, name: 'ゴミが荒れる',           message: '言わなかった言葉の重み...' },
-  { at: 240, messiness: 25, name: 'ゴミがかなり荒れる',     message: '「なんで聞いてくれないの？」' },
-  { at: 270, messiness: 25, name: '復活が難しくなる',       message: '「全部お前のせいだ。」', reviveHard: true },
-  { at: 300, messiness: 10, name: 'ゴミが綺麗になる',       message: '（{p2}）がまた同じ約束をする...' },
-  { at: 330, messiness: 10, name: '永久ゴミ+4',             message: '「今度は違う。」', permanent: 4 },
-  { at: 360, messiness: 30, name: 'ゴミがかなり荒れる',     message: '習慣はそう簡単に変えられない...' },
-  { at: 390, messiness: 40, name: 'ゴミが荒れる',           message: '信頼はすべて枯れ果てた...' },
-  { at: 420, messiness: 50, name: 'ゴミが荒れる',           message: '（{p1}）が最後通牒を突きつける...' },
-  { at: 450, messiness: 60, name: 'ゴミが荒れる',           message: '（{p2}）が無駄な努力を振り返る...' },
-  { at: 480, messiness: 60, name: '受けるゴミが25%増える',  message: '最後の痛い口論...', receiveBoost: true },
-  { at: 510, messiness: 60, name: 'もう復活できない',       message: 'さようなら。', noRevive: true },
-  { at: 570, messiness: 20, name: 'ゴミがかなり綺麗になる', message: '「恋しいよ」' },
-  { at: 600, messiness: 10, name: 'ゴミが少し綺麗になる',   message: 'もし...？' },
-  { at: 630, messiness: 10, name: '永久ゴミ+12（合計16）',  message: '...', permanent: 12 }
+  { at: 60,  name: 'ゴミが少し荒れる',       message: '関係が停滞している...' },
+  { at: 90,  name: 'ゴミが荒れる',           message: '不安が募っていく...' },
+  { at: 120, name: 'ゴミがかなり荒れる',     message: '（{p2}）が放置されたと感じている...' },
+  { at: 150, name: 'ゴミが少し綺麗になる',   message: '（{p1}）がうまく謝罪した...？' },
+  { at: 180, name: 'ゴミがかなり綺麗になる', message: '物事は元通り...！' },
+  { at: 210, name: 'ゴミが荒れる',           message: '言わなかった言葉の重み...' },
+  { at: 240, name: 'ゴミがかなり荒れる',     message: '「なんで聞いてくれないの？」' },
+  { at: 270, name: '復活が難しくなる',       message: '「全部お前のせいだ。」', reviveHard: true },
+  { at: 300, name: 'ゴミが綺麗になる',       message: '（{p2}）がまた同じ約束をする...' },
+  { at: 330, name: '永久ゴミ+4',             message: '「今度は違う。」', permanent: 4 },
+  { at: 360, name: 'ゴミがかなり荒れる',     message: '習慣はそう簡単に変えられない...' },
+  { at: 390, name: 'ゴミが荒れる',           message: '信頼はすべて枯れ果てた...' },
+  { at: 420, name: 'ゴミが荒れる',           message: '（{p1}）が最後通牒を突きつける...' },
+  { at: 450, name: 'ゴミが荒れる',           message: '（{p2}）が無駄な努力を振り返る...' },
+  { at: 480, name: '受けるゴミが25%増える',  message: '最後の痛い口論...', receiveBoost: true },
+  { at: 510, name: 'もう復活できない',       message: 'さようなら。', noRevive: true },
+  { at: 570, name: 'ゴミがかなり綺麗になる', message: '「恋しいよ」' },
+  { at: 600, name: 'ゴミが少し綺麗になる',   message: 'もし...？' },
+  { at: 630, name: '永久ゴミ+12（合計16）',  message: '...', permanent: 12 }
 ];
+const QP_FATIGUE_EVENT_TIMELINE = [
+  { at: 480, name: '疲労が溜まる',                 message: '疲労が募っていく...', permanent: 2 },
+  { at: 540, name: '受けるゴミが25%増える',        message: '身体が弱っていく...', receiveBoost: true },
+  { at: 600, name: '永久ゴミ+3（合計5）',          message: '五感がぼやけていく...', permanent: 3 },
+  { at: 660, name: '受けるゴミがさらに25%増える（合計+50%）', message: '意識が遠のいていく...', receiveBoost: true },
+  { at: 720, name: '永久ゴミ+5（合計10）',         message: 'これが終わり。', permanent: 5 }
+];
+const QP_DROP_EVENT_TIMELINE = [
+  { at: 360, name: '受けるゴミが乱雑になる', message: '力が抜けていく…' },
+  { at: 420, name: '受けるゴミが25%増える', message: '不満のささやきが広がる…', receiveBoost: true },
+  { at: 480, name: '永久ゴミ+3', message: '抗議者が通りに並ぶ…', permanent: 3 },
+  { at: 540, name: '受けるゴミがさらに25%増える（合計+50%）', message: '最も近い味方が離反する…', receiveBoost: true },
+  { at: 600, name: '永久ゴミ+5（合計8）', message: '妄想が判断を曇らせる…', permanent: 5 },
+  { at: 660, name: 'ゴミがさらに乱雑になる', message: '革命が始まった…' },
+  { at: 720, name: '永久ゴミ+12（合計20）', message: '一つの時代の終わり。', permanent: 12 }
+];
+function qpActiveEventTimeline(room){
+  if (qpIsDuoHard(room)) return { kind: 'hard', list: QP_HARD_DUO_TIMELINE };
+  if (room && room.roomSettings && room.roomSettings.dropMode) return { kind: 'drop', list: QP_DROP_EVENT_TIMELINE };
+  return { kind: 'fatigue', list: QP_FATIGUE_EVENT_TIMELINE };
+}
+function qpEventMessinessFromText(name, message){
+  const t = `${name || ''} ${message || ''}`;
+  if (t.includes('さらに乱雑')) return 30;
+  if (t.includes('乱雑になる')) return 20;
+  if (t.includes('かなり荒れる')) return 25;
+  if (t.includes('少し荒れる')) return 10;
+  if (t.includes('荒れる')) return 15;
+  if (t.includes('かなり綺麗')) return 0;
+  if (t.includes('少し綺麗')) return 5;
+  if (t.includes('綺麗になる')) return 0;
+  return null;
+}
 // drop mode: 人間だけが持つ「高度に対する降下速度」(m/s)。
 //   1秒あたりの降下量 = (現在のm / 160) * 0.6
 // 現在mに比例するので、高度が下がるほど降下も緩やかになり、0m で静止する。
@@ -961,14 +1280,16 @@ function qpDropPenaltyMult(room, target){
 function qpClimbGarbageMult(room, target){
   if (!room || !target || !qpIsQuickRoom(room)) return 1;
   const m = qpEffM(room, target);
-  const steps = Math.floor(Math.max(1, m) / QP_CLIMB_MULT_STEP);
-  return QP_CLIMB_MULT_AT_1M * Math.pow(QP_CLIMB_MULT_BASE, steps);
+  // 1m=1倍 → 8000m=10倍まで滑らかに成長（半分倍率QP_RECEIVE_DMG_MULTは別に掛かる）
+  const clamped = Math.max(1, Math.min(QP_CLIMB_MULT_MAX_M, m));
+  return Math.pow(QP_CLIMB_MULT_MAX, (clamped - 1) / (QP_CLIMB_MULT_MAX_M - 1));
 }
 
 // 受け取るゴミの「綺麗さ」（穴の直列度 1..0.3）: 低いmほど直列（綺麗）、1000mで自然な形
 function qpGarbageSeriality(room, target){
-  if (qpIsDuoHard(room) && room._qpHardDuoMessiness !== undefined) {
-    return Math.max(0, 1 - (room._qpHardDuoMessiness || 0) / 100);
+  const neutral = qpIsNeutralBot(room, target);
+  if (!neutral && room && room._qpEventMessiness !== undefined && room._qpEventMessiness !== null) {
+    return Math.max(0, 1 - (room._qpEventMessiness || 0) / 100);
   }
   const m = qpEffM(room, target);
   let ser;
@@ -976,11 +1297,11 @@ function qpGarbageSeriality(room, target){
   else if (m >= QP_SERIAL_FULL_M) ser = QP_SERIAL_NATURAL;
   else ser = 1 - (m - 1) / (QP_SERIAL_FULL_M - 1) * (1 - QP_SERIAL_NATURAL);
   // expert mode: 穴がずれる確率を普段より約10%上げる（穴追従率を0.1下げる）
-  if (room && room.roomSettings && room.roomSettings.expertMode) ser = Math.max(0.05, ser - 0.1);
+  if (!neutral && room && room.roomSettings && room.roomSettings.expertMode) ser = Math.max(0.05, ser - 0.1);
   return ser;
 }
 function qpHardDuoReceiveMult(room){
-  return (qpIsDuoHard(room) && room._qpHardDuoReceiveBoost) ? QP_HARD_DUO_RECEIVE_BOOST : 1;
+  return 1 + (room && room._qpHardDuoReceiveBoost ? room._qpHardDuoReceiveBoost : 0);
 }
 function qpReviveDisabled(room){
   return !!(qpIsDuoHard(room) && room._qpHardDuoNoRevive);
@@ -988,16 +1309,48 @@ function qpReviveDisabled(room){
 function qpReviveCount(room){
   return (qpIsDuoHard(room) && room._qpHardDuoReviveHard) ? 20 : 10;
 }
+function qpPermanentRowCount(board){
+  if (!Array.isArray(board)) return 0;
+  if (board._qpPermanentRows) return board._qpPermanentRows;
+  return board.reduce((n,r)=>n+(((r&&r._qpPermanent)||(r&&r.length&&r.every(c=>c==='R')))?1:0),0);
+}
+// 恒久行（'R'）を盤面の底に固定する。通常のゴミはその上に積まれる。
+function qpAnchorHardDuoPermanent(board){
+  if (!Array.isArray(board)) return;
+  const perm=[];
+  for (let r=board.length-1;r>=0;r--){
+    const row=board[r];
+    if (!row) continue;
+    const isPerm=row._qpPermanent||(row.length&&row.every(c=>c==='R'));
+    if (!isPerm) continue;
+    row._qpPermanent=true;
+    perm.unshift(row);
+    board.splice(r,1);
+  }
+  if (!perm.length) return;
+  const cols=(board[0]||perm[0]||[]).length || COLS;
+  while (board.length+perm.length<ROWS+HIDDEN) board.unshift(Array(cols).fill(0));
+  board.push(...perm);
+  board._qpPermanentRows=perm.length;
+}
 function qpHardDuoAddPermanentGarbage(room, lines){
-  const comp = qpGetCompanion(room);
-  if (comp && Array.isArray(comp.board)) {
-    const cols = comp.cols || COLS;
+  for (const bot of (room && room.bots) || []) {
+    // duo相方（companion）だけに適用。QPプールのボットはモードの影響を受けない
+    if (!bot._qpCompanion) continue;
+    if (!Array.isArray(bot.board)) continue;
+    const cols = bot.cols || COLS;
     for (let i = 0; i < lines; i++) {
-      const row = Array(cols).fill('G');
-      row[Math.floor(Math.random() * cols)] = 0;
-      comp.board.push(row);
-      comp.board.shift();
+      const row = Array(cols).fill('R');
+      row._qpPermanent = true;
+      bot.board.push(row);
+      bot.board.shift();
     }
+    qpAnchorHardDuoPermanent(bot.board);
+    // 盤面を直接書き換えたのでCC2エンジン（duoの相方を含む）を同期し直す
+    bot.totalGarbageReceived=(bot.totalGarbageReceived||0)+lines;
+    bot._cc2Gen=(bot._cc2Gen||0)+1;
+    bot._cc2Started=false;
+    if (bot._cc2Engine && bot._cc2Engine.clearSuggestions) bot._cc2Engine.clearSuggestions();
   }
   room._qpHardDuoPermanentRows = (room._qpHardDuoPermanentRows || 0) + lines;
   io.to(room._rid).emit('qp_hard_duo_permanent_garbage', { lines });
@@ -1013,42 +1366,52 @@ function qpHardDuoFormatMessage(room, message){
   return String(message || '').replace(/\{p1\}/g, names.p1).replace(/\{p2\}/g, names.p2);
 }
 
-function qpHardDuoEventTick(room, now) {
-  if (!qpIsDuoHard(room) || !room.started) return;
+function qpEventTick(room, now) {
+  if (!qpIsQuickRoom(room) || !room.started) return;
+  const active = qpActiveEventTimeline(room);
+  const list = active.list;
+  if (!list || !list.length) return;
   if (room._qpHardDuoStepIndex === undefined) room._qpHardDuoStepIndex = 0;
   if (room._qpHardDuoMessiness === undefined) room._qpHardDuoMessiness = 0;
+  if (room._qpEventMessiness === undefined) room._qpEventMessiness = null;
+  if (room._qpEventMessier === undefined) room._qpEventMessier = null;
+  if (typeof room._qpHardDuoReceiveBoost !== 'number') room._qpHardDuoReceiveBoost = 0;
   const start = room.startTime || now;
   let applied = null;
-  while (room._qpHardDuoStepIndex < QP_HARD_DUO_TIMELINE.length && now - start >= QP_HARD_DUO_TIMELINE[room._qpHardDuoStepIndex].at * 1000) {
-    applied = QP_HARD_DUO_TIMELINE[room._qpHardDuoStepIndex];
+  while (room._qpHardDuoStepIndex < list.length && now - start >= list[room._qpHardDuoStepIndex].at * 1000) {
+    applied = list[room._qpHardDuoStepIndex];
     room._qpHardDuoStepIndex++;
-    room._qpHardDuoMessiness = applied.messiness;
+    const eventMessiness = qpEventMessinessFromText(applied.name, applied.message);
+    room._qpEventMessier = eventMessiness;
+    if (eventMessiness !== null) {
+      room._qpHardDuoMessiness = eventMessiness;
+      room._qpEventMessiness = eventMessiness;
+    }
     if (applied.reviveHard) room._qpHardDuoReviveHard = true;
     if (applied.noRevive) room._qpHardDuoNoRevive = true;
-    if (applied.receiveBoost) room._qpHardDuoReceiveBoost = true;
+    if (applied.receiveBoost) room._qpHardDuoReceiveBoost = Math.min(0.5, room._qpHardDuoReceiveBoost + 0.25);
     if (applied.permanent) qpHardDuoAddPermanentGarbage(room, applied.permanent);
   }
   if (!applied) return;
-  const next = QP_HARD_DUO_TIMELINE[room._qpHardDuoStepIndex];
+  const next = list[room._qpHardDuoStepIndex];
   const endsAt = next ? start + next.at * 1000 : now + 60000;
   const duration = Math.max(0, endsAt - now);
   const message = qpHardDuoFormatMessage(room, applied.message);
   const names = qpHardDuoPlayerNames(room);
   room._qpHardDuoEvent = { active: applied.name, until: endsAt, nextAt: endsAt };
   io.to(room._rid).emit('qp_hard_duo_event', {
-    event: { id: applied.name, name: applied.name, desc: message, messiness: applied.messiness, noRevive: !!applied.noRevive, player1: names.p1, player2: names.p2 },
+    event: { id: applied.name, name: applied.name, desc: message, kind: active.kind, messiness: room._qpEventMessiness, messier: room._qpEventMessier, noRevive: !!applied.noRevive, player1: names.p1, player2: names.p2 },
     duration,
     remaining: Math.ceil(duration / 1000),
     endsAt,
     shared: true
   });
-  io.to(room._rid).emit('systemMessage', { msg: `⚡ ${applied.name} — ${message}`, type: 'event' });
 }
 
 function qpTick(room) {
   const qp = qpEnsureState(room);
   const now = Date.now();
-  qpHardDuoEventTick(room, now);
+  qpEventTick(room, now);
   const lastXpTick = room._qpLastXpTick || now;
   const dtMs = Math.max(0, Math.min(3000, now - lastXpTick));
   room._qpLastXpTick = now;
@@ -1068,7 +1431,7 @@ function qpTick(room) {
     // レベルアップ直後は5秒間減衰を停止
     if (st.climbLevel > 1 && st.xpEarnedThisLevel && now >= (st.xpDecayPauseUntil || 0)) {
       let decayRate = 0.5 * (st.climbLevel / 15 + 1);
-      if (room && room.roomSettings && room.roomSettings.expertMode) decayRate *= 1.5;
+      if (room && room.roomSettings && room.roomSettings.expertMode && !qpIsNeutralBot(room, p)) decayRate *= 1.5;
       st.climbXp -= decayRate * dtMs / 1000;
       if (st.climbXp <= 0) {
         st.climbLevel--;
@@ -1085,8 +1448,8 @@ if (qpDropActive(room, p)) {
       st.m = Math.max(0, st.m - fr * dtSec);
       // 降下している秒数/30 をペナルティ倍率に加算
       st.dropPenalty = (st.dropPenalty || 0) + dtSec / 30;
-    } else if (!qpHardDuoFrozen(room) && now - (room._qpClimbAccum || 0) >= 1000) {
-      st.m += 0.25 * st.climbLevel;
+    } else if (!qpHardDuoFrozenFor(room, p) && now - (room._qpClimbAccum || 0) >= 1000) {
+      st.m += 0.25 * st.climbLevel * (now < (st.leaderFxUntil || 0) ? 1.25 : (1/1.1));
     }
   }
   if (now - (room._qpClimbAccum || 0) >= 1000) room._qpClimbAccum = now;
@@ -1102,22 +1465,37 @@ if (qpDropActive(room, p)) {
     id: p.id,
     currentPiece: p.currentPiece ? { type: p.currentPiece.type, rotation: p.currentPiece.rotation, x: p.currentPiece.x, y: p.currentPiece.y } : null,
     board: p.board ? p.board.map(r => r.map(c => c || 0)) : null,
+    qpPermanentRows: qpPermanentRowCount(p.board),
     nextPieces: p.nextQueue ? p.nextQueue.slice(0, 5) : null,
     holdPiece: p.holdPiece,
     garbageLines: p.garbageQueue ? p.garbageQueue.reduce((s, g) => s + g.lines, 0) : 0,
+    garbageQueue: p.garbageQueue || [],
     b2bCount: p.b2bCount || 0,
     combo: p.combo || -1,
   }));
   io.to(room._rid).emit('qp_live_update', { players: live, timestamp: now });
 
   // ── 保留ゴミの処理 ──────────────────────────────────────────
-  // 警告終了（3秒経過）→ 保留分をそのまま投入
+  // windupホールド: !!から5秒間はラインがキューに入らず、5秒後に回される
+  for (const [tid, hold] of Object.entries(room._qpHold || {})) {
+    if (now < hold.until) {
+      const blks = (room._qpPending && room._qpPending[tid]) || [];
+      if (blks.length){ (hold.blks=hold.blks||[]).push(...blks); if(room._qpPending) delete room._qpPending[tid]; }
+      continue;
+    }
+    const tp = all.find(x => x.id === tid);
+    if (hold.blks && hold.blks.length && tp && tp.alive){
+      for (const b of hold.blks) if (b.lines > 0) qpFlushGarbage(room, tid, b.lines, b.holeCol, b.seriality, b.puyo, b.backfire);
+    }
+    delete room._qpHold[tid];
+  }
+  // 警告終了: チャンクは警告作成時にスケジュール済み。保留分が残っていれば投入
   for (const [tid, warn] of Object.entries(room._qpWarn || {})) {
     if (now < warn.until) continue;
     const blks = (room._qpPending && room._qpPending[tid]) || [];
     const tp = all.find(x => x.id === tid);
     if (blks.length > 0 && tp && tp.alive) {
-      for (const b of blks) if (b.lines > 0) qpFlushGarbage(room, tid, b.lines, b.holeCol, b.seriality, b.puyo);
+      for (const b of blks) if (b.lines > 0) qpFlushGarbage(room, tid, b.lines, b.holeCol, b.seriality, b.puyo, b.backfire);
     }
     if (room._qpPending) delete room._qpPending[tid];
     if (room._qpWin) delete room._qpWin[tid];
@@ -1139,11 +1517,25 @@ if (qpDropActive(room, p)) {
     }
     win.count += pendingLines;
     if (win.count >= QP_GARBAGE_WARN_MIN) {
-      const _warnMs = (room.roomSettings && room.roomSettings.expertMode) ? 2000 : QP_GARBAGE_WARN_MS;
+      const _warnMs = (room.roomSettings && room.roomSettings.expertMode && !qpIsNeutralBotId(room, tid)) ? 2000 : QP_GARBAGE_WARN_MS;
       room._qpWarn[tid] = { until: now + _warnMs, lines: win.count };
       io.to(tid).emit('qp_garbage_warning', { lines: win.count, warnMs: _warnMs });
+      // windup: !!から1秒後に4行ずつ0.5秒ごと（最大3回）、残りはまとめてキューへ
+      const wChunks=[]; let wRem=win.count;
+      for(let ci=0;ci<3&&wRem>0;ci++){ const c=Math.min(4,wRem); wChunks.push(c); wRem-=c; }
+      if(wRem>0)wChunks.push(wRem);
+      wChunks.forEach((c,ci)=>{
+        setTimeout(()=>{
+          const tpNow = allPlayers(room).find(x=>x.id===tid);
+          if(!tpNow||!tpNow.alive)return;
+          qpFlushGarbage(room, tid, c, undefined, qpGarbageSeriality(room,tpNow), false, false);
+        }, 1000+ci*500);
+      });
+      // windup開始から5秒間のホールド（新規ゴミはキューに入らず5秒後に回される）
+      room._qpHold = room._qpHold||{};
+      room._qpHold[tid] = { until: now + 5000, blks: [] };
     } else if (pendingLines > 0) {
-      for (const b of blks) if (b.lines > 0) qpFlushGarbage(room, tid, b.lines, b.holeCol, b.seriality, b.puyo);
+      for (const b of blks) if (b.lines > 0) qpFlushGarbage(room, tid, b.lines, b.holeCol, b.seriality, b.puyo, b.backfire);
       delete room._qpPending[tid];
     }
   }
@@ -1158,7 +1550,7 @@ if (qpDropActive(room, p)) {
     if (bot.stop) bot.stop();
     qpResetBot(bot, Math.floor(Math.random()*1000000));
     const bst = qp.players[bot.id];
-    if (bst) { bst.m = 0; bst.climbLevel = 1; bst.climbXp = 0; bst.mFromLines = 0; bst.mLinesTotal = 0; bst.targetId = null; bst.xpEarnedThisLevel = false; bst.xpDecayPauseUntil = 0; }
+    if (bst) { bst.m = 0; bst.climbLevel = 1; bst.climbXp = 0; bst.mFromLines = 0; bst.mFromLinesOwn = 0; bst.mLinesTotal = 0; bst.targetId = null; bst.xpEarnedThisLevel = false; bst.xpDecayPauseUntil = 0; }
     if (bot.resetReplay) bot.resetReplay();
     bot._diedAt = null;
     bot.startAutonomous(400);
@@ -1212,7 +1604,10 @@ function qpStopTicker(room) {
 // ── ボットプール ─────────────────────────────────────────────────
 // 9体のAPM合わせボット（リプレイ記録 or 通常AI）+ 1体のColdClear 3.0pps
 const QP_APM_TARGETS = [40,45,50,55,60,65,70,75,80];
-const QP_MAX_BOTS = QP_APM_TARGETS.length + 1;
+const QP_BOT_COUNT = 10;
+const QP_BOT_PPS_BASE = 0.5;
+const QP_BOT_PPS_STEP = 0.3;
+const QP_MAX_BOTS = QP_BOT_COUNT;
 
 function qpSelectReplay(plays, targetApm, used) {
   const ok = plays.filter(p => !used.has(p));
@@ -1225,41 +1620,48 @@ function qpBuildBotPool(room) {
   const plays = qpLoadPlays(playerName);
   const used = new Set();
   const pool = [];
-  QP_APM_TARGETS.forEach((apm) => {
-    const label = String(apm).padStart(3,'0');
+  for (let i = 0; i < QP_BOT_COUNT; i++) {
+    const botPps = Math.round((QP_BOT_PPS_BASE + QP_BOT_PPS_STEP * i) * 100) / 100;
+    const label = String(i + 1).padStart(2, '0');
+    const apm = QP_APM_TARGETS[Math.min(i, QP_APM_TARGETS.length - 1)];
     const replay = qpSelectReplay(plays, apm, used);
     if (replay) {
       used.add(replay);
-      pool.push({ kind: 'replay', name: `👾R-${label}`, replay, botPps: Math.max(0.6, Math.min(2.5, apm / 40)), level: 3 });
+      pool.push({ kind: 'replay', name: `👾R-${label}`, replay, botPps, ppsLock: true, level: 3 });
     } else {
-      pool.push({ kind: 'ai', name: `🤖NOVA-${label}`, botPps: Math.max(0.6, Math.min(2.5, apm / 40)), level: 5 });
+      pool.push({ kind: 'coldclear', name: `🤖NOVA-${label}`, botPps, level: 5 });
     }
-  });
-  // duoでは 🧊CC-3.0 はプールから外しcompanion枠として追加する
-  if (!qpIsDuo(room)) pool.push({ kind: 'coldclear', name: '🧊CC-3.0', botPps: 3.0, level: 5 });
+  }
   return pool;
 }
 
 function qpInstantiateBots(room) {
   room.bots.forEach(b => { if (b.stop) { try { b.stop(); } catch(e){} } });
   room.bots = [];
-  const pool = qpBuildBotPool(room);
+  const pool = room.rankedMode ? rankedBotTRs().map(tr => {
+    const spec = rankBotSpec(tr);
+    spec.name = `🏆${spec.rank}`;
+    return spec;
+  }) : qpBuildBotPool(room);
   for (const spec of pool) {
     const bag = new Bag(spec.kind === 'replay' ? (spec.replay.seed || room.bagSeed) : room.bagSeed);
     let bot;
     if (spec.kind === 'replay') {
-      bot = new ReplayBot(makeBotId(), spec.name, room._rid, bag, spec.replay, spec.botPps, spec.level);
+      bot = new ReplayBot(makeBotId(), spec.name, room._rid, bag, spec.replay, spec.botPps, spec.level, !!spec.ppsLock);
     } else {
       bot = new BotPlayer(makeBotId(), spec.name, spec.level, room._rid, bag, null, spec.kind, spec.botPps);
     }
     bot._qpSpec = spec;
+    bot._rankSpec = spec;
+    bot._rankTR = spec.tr;
+    bot.targetVs = spec.targetVs || 0;
     room.bots.push(bot);
   }
   // duo: 人間の相方companion botを1体追加（🧊CC-3.0、PPSはルーム設定）
   const hasHumanPair = !!(room._qpPartner && Object.keys(room._qpPartner).length >= 2);
   if (qpIsDuo(room) && !hasHumanPair && !room.bots.find(b => b._qpCompanion)) {
     const bag = new Bag(room.bagSeed);
-    const pps = Math.max(0.5, Math.min(6, parseFloat((room.roomSettings && room.roomSettings.companionPps) || 3.0)));
+    const pps = Math.max(0.5, Math.min(20, parseFloat((room.roomSettings && room.roomSettings.companionPps) || 3.0)));
     const comp = new BotPlayer(makeBotId(), '🧊CC-3.0', 5, room._rid, bag, null, 'coldclear', pps);
     comp._qpCompanion = true;
     room.bots.push(comp);
@@ -1270,7 +1672,7 @@ function qpInstantiateBots(room) {
   const botsByStrength = [...room.bots].filter(b => !b._qpCompanion).sort((a, b) => (a.botPps || 0) - (b.botPps || 0));
   botsByStrength.forEach((bot, i) => {
     const t = botsByStrength.length > 1 ? i / (botsByStrength.length - 1) : 0.5;
-    const m = Math.round(t * 1000); // 0 〜 1000m
+    const m = room.rankedMode ? rankTRToM(bot._rankTR) : Math.round(t * 1000); // 0 〜 1000m
     const st = qp.players[bot.id];
     if (st) st.m = m;
   });
@@ -1290,25 +1692,47 @@ function qpInstantiateBots(room) {
 function qpResetBot(bot, seed) {
   bot._animSeq = (bot._animSeq || 0) + 1;
   bot._cc2Gen = (bot._cc2Gen || 0) + 1;
+  bot._cc2Started = false;
   if (bot._animTimer) { clearTimeout(bot._animTimer); bot._animTimer = null; }
   if (seed && typeof Bag === 'function') {
     bot.bag = new Bag(seed);
+    // CC2 は hold に 1 枚预先確保（standalone と同じ。engine と hold を同期させるため）
+    bot.holdPiece = (bot.botType === 'coldclear') ? bot.bag.next() : null;
     bot.nextQueue = [];
     for (let i = 0; i < 6; i++) bot.nextQueue.push(bot.bag.next());
   }
   bot.board = Array.from({length:ROWS+HIDDEN},()=>Array(bot.cols||COLS).fill(0));
   bot.score = 0; bot.lines = 0; bot.lvl = 1;
   bot.combo = -1; bot.b2b = false; bot.alive = true; bot.ren = 0; bot.locking = false;
-  bot.holdPiece = null; bot.holdUsed = false; bot.garbageQueue = []; bot._lastGarbageHoleCol = -1;
-  bot.pieceCount = 0; bot.totalAttackSent = 0; bot.totalGarbageSent = 0;
+  if (!seed || typeof Bag !== 'function') bot.holdPiece = null;
+  bot.holdUsed = false; bot.garbageQueue = []; bot._lastGarbageHoleCol = -1;
+  bot.pieceCount = 0; bot.lockCount = 0; bot.totalAttackSent = 0; bot.totalGarbageSent = 0;
   bot.totalGarbageCleared = 0; bot.totalGarbageReceived = 0;
   bot.startTime = Date.now();
+  bot._lastPlacementAt = Date.now();
   if (typeof bot.resetReplay === 'function') bot.resetReplay();
   bot.spawnPiece();
+  if (bot.targetVs > 0 && typeof bot.startStatsTimer === 'function') bot.startStatsTimer();
 }
 
 // 全員のクライム状態をリセット（試合ごとに新しい登山）
 // ただしボットは自分のm/レベルを維持する（PLAYを押しても1からにならない）
+function qpActivateRankBots(room){
+  const human = room.players.find(p => !p.isBot) || room.players[0];
+  const tr = loadRankData(human ? human.name : 'PLAYER').tr;
+  const window = Math.max(1000, tr * 0.4);
+  for (const bot of (room.bots || [])) {
+    const active = Math.abs((bot._rankTR || 0) - tr) <= window;
+    bot.alive = active;
+    bot._rankInactive = !active;
+    if (active) {
+      if (bot.startAutonomous) bot.startAutonomous(200);
+    } else if (bot.stop) {
+      bot.stop();
+    }
+  }
+}
+
 function qpResetClimb(room) {
   const qp = qpEnsureState(room);
   if (qp.useGauge) {
@@ -1319,14 +1743,33 @@ function qpResetClimb(room) {
     for (const p of allPlayers(room)) {
       if (p.isBot) continue;
       const st = qp.players[p.id];
-      if (st) Object.assign(st, qpInitState());
+      if (st) {
+        Object.assign(st, qpInitState());
+        if (room.rankedMode) st.m = rankTRToM(loadRankData(p.name).tr);
+      }
+    }
+  }
+  if (room.rankedMode) {
+    for (const bot of (room.bots || [])) {
+      const st = qp.players[bot.id];
+      if (st) {
+        Object.assign(st, qpInitState());
+        st.m = rankTRToM(bot._rankTR || 0);
+      }
     }
   }
   room._qpHardDuoEvent = null;
   room._qpHardDuoStepIndex = 0;
   room._qpHardDuoMessiness = 0;
+  room._qpEventMessiness = null;
+  room._qpEventMessier = null;
   room._qpHardDuoPermanentRows = 0;
-  room._qpHardDuoReceiveBoost = false;
+  for(const bot of (room.bots||[])){
+    if(!Array.isArray(bot.board))continue;
+    bot.board._qpPermanentRows=0;
+    for(const row of bot.board)if(row)delete row._qpPermanent;
+  }
+  room._qpHardDuoReceiveBoost = 0;
   room._qpHardDuoReviveHard = false;
   room._qpHardDuoNoRevive = false;
   room._qpPending = {};
@@ -1352,34 +1795,26 @@ const COLS_4WIDE = 4;
 function applyDoubleGarbage(room, senderId, lines) { return lines; }
 // 受信側MODによる受信ゴミ倍率: ダブルガベージ×2（複数可で乗算）
 function receiveGarbageMultiplier(room, targetId) {
+  // QPプールのボットはプレイヤーのMOD/モードの影響を受けない
+  if (qpIsNeutralBotId(room, targetId)) return 1;
   let m = qpHardDuoReceiveMult(room);
-  if (hasMod(room, targetId, 'doubleGarbage')) m *= 2;
+  // QPではダブルガベージはキュー投入時に2倍する（1行のみの攻撃が来ない・穴は最低2行ごとにばらける）
+  if (!(room && qpIsQuickRoom(room)) && hasMod(room, targetId, 'doubleGarbage')) m *= 2;
   // End MOD: 受けるゴミ量を半分にする（穴だけのゴミになる代わり）
   if (hasMod(room, targetId, 'end')) m *= 0.5;
   return m;
 }
 
-// QP: 試合経過時間に応じた受信ダメージの倍率。
-//   0分=1.0 → 13分=2.0 まで線形に上昇し、以降は 2.0 で固定。
-function qpTimeDamageMult(room) {
-  if (!room || !qpIsQuickRoom(room)) return 1;
-  const start = room._qpGarbageAccum || Date.now();
-  const elapsedMin = (Date.now() - start) / 60000;
-  return 1 + Math.min(1, Math.max(0, elapsedMin / QP_TIME_DMG_MAX_MIN)) * (QP_TIME_DMG_MAX - 1);
-}
-
 // Bad Hole / Warlock MOD: 受ける側の攻撃を半減（ダブルガベージは受信2倍として別計算）
 function adjustForTargetMod(room, targetId, lines) {
   if (!room) return lines;
-  if (hasMod(room, targetId, 'badhole') || hasMod(room, targetId, 'warlock')) return Math.max(1, Math.ceil(lines / 2));
-  // QP: 時間経過で受けるダメージを増やす（13分で最大2倍、以降2倍）
-  const tm = qpTimeDamageMult(room);
-  if (tm > 1 && lines > 0) lines = Math.max(1, Math.round(lines * tm));
+  // QPプールのボットはプレイヤーのMODの影響を受けない
+  if (!qpIsNeutralBotId(room, targetId) && (hasMod(room, targetId, 'badhole') || hasMod(room, targetId, 'warlock'))) return Math.max(1, Math.ceil(lines / 2));
   return lines;
 }
 
 // プレイヤー/ボット共通の付与可能MOD一覧（複数同時付与可）
-const VALID_MODS = ['none','doubleGarbage','allspin','warlock','laststand','badhole','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
+const VALID_MODS = ['none','doubleGarbage','allspin','warlock','laststand','badhole','backfire','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
 function sanitizeMod(mod) { return VALID_MODS.includes(mod) ? mod : 'none'; }
 function normalizeModList(mods) {
   const arr = Array.isArray(mods) ? mods : (mods ? [mods] : []);
@@ -1412,6 +1847,19 @@ const PIECE_SHAPES = {
   L:[[[0,0,1],[1,1,1],[0,0,0]],[[0,1,0],[0,1,0],[0,1,1]],[[0,0,0],[1,1,1],[1,0,0]],[[1,1,0],[0,1,0],[0,1,0]]]
 };
 const PIECE_TYPES = ['I','O','T','S','Z','J','L'];
+const PLAYER_CELL_SET = new Set(PIECE_TYPES);
+function isPlayerPlacedCellValue(c){return typeof c==='string'&&PLAYER_CELL_SET.has(c);}
+function isGarbageCellValue(c){return c==='G'||c==='R'||c==='X'||(typeof c==='number'&&c>=1&&c<=10);}
+function isGarbageOnlyBoard(board){
+  let sawGarbage=false;
+  for(const row of board){
+    for(const c of row){
+      if(isPlayerPlacedCellValue(c))return false;
+      if(isGarbageCellValue(c))sawGarbage=true;
+    }
+  }
+  return sawGarbage;
+}
 
 function seededRng(seed) {
   let s = seed >>> 0;
@@ -1445,7 +1893,7 @@ class Bag {
   }
 }
 
-function cloneBoard(b) { return b.map(r=>[...r]); }
+function cloneBoard(b) { const c=b.map(r=>{const x=[...r];if(r&&r._qpPermanent)x._qpPermanent=true;return x;});if(b&&b._qpPermanentRows)c._qpPermanentRows=b._qpPermanentRows;return c; }
 function getShape(type, rot) { return PIECE_SHAPES[type][((rot%4)+4)%4]; }
 
 function cellsAt(type, rot, row, col) {
@@ -1496,6 +1944,7 @@ function clearLines(board) {
   }
   for (const r of [...cleared].sort((a,v)=>v-a)) { b.splice(r,1); }
   for (let i = 0; i < cleared.length; i++) { b.unshift(Array(cols).fill(0)); }
+  qpAnchorHardDuoPermanent(b);
   return { board: b, lines: cleared.length, clearedRows: cleared };
 }
 
@@ -2529,7 +2978,7 @@ function evaluatePC4Fitness(board, heights) {
 
 
 
-function botChoosePlacement(board, type, nextTypes, holdType, b2b, combo, level, botLevel, ren, pcBonus=0) {
+function botChoosePlacement(board, type, nextTypes, holdType, b2b, combo, level, botLevel, ren, pcBonus=0, attackMode=false) {
   const cols = board[0].length;
   // ── Garbage detection ──────────────────────────────────────────
   // Count garbage rows and compute max stack height
@@ -2572,7 +3021,7 @@ function botChoosePlacement(board, type, nextTypes, holdType, b2b, combo, level,
       const newR = p.lines > 0 ? r + 1 : 0;
       const iB2B2 = isB2B && (p.lines===4||(p.spin&&p.spin!=='MINI_TSPIN'&&p.lines>0));
       const nc = cmb+(p.lines>0?1:0);
-      const fut = d > 1 ? evalDeep(p.board, pieces.slice(1), d-1, iB2B2, nc, newR) * 0.6 : 0;
+      const fut = d > 1 ? evalDeep(p.board, pieces.slice(1), d-1, iB2B2, nc, newR) * (attackMode ? 1 : 0.6) : 0;
       if (sc + fut > best) best = sc + fut;
     }
     return best;
@@ -2581,6 +3030,7 @@ function botChoosePlacement(board, type, nextTypes, holdType, b2b, combo, level,
   function addBonuses(p) {
     let b = 0;
     if (p.lines === 4) b += 3000;
+    if (attackMode && p.lines > 0) b += p.lines * 50000;
 
     // ── B2B構築: テトリス/非ミニスピンの消去はB2Bを持続・開始できる ──
     // 連続B2Bは火力が上がるため、ボットも積極的にB2Bを組むように報酬を与える。
@@ -2595,7 +3045,7 @@ function botChoosePlacement(board, type, nextTypes, holdType, b2b, combo, level,
 
     // PC達成ボーナス
     if (p.board && p.board.every(row => row.every(c => c === 0))) {
-      b += 80000 + pcBonus; // PCは最優先
+      b += (attackMode ? 5000 : 80000) + pcBonus; // PCは最優先
       return b;
     }
 
@@ -2742,13 +3192,18 @@ class BotPlayer {
     const room = rooms[roomId];
     this.botPps = (typeof botPps === 'number' && botPps > 0) ? botPps
       : (room && room.roomSettings && room.roomSettings.botPps) || 2.5;
+    this.targetVs = 0;
     // Determine column count from the room if possible, otherwise default to 10
     this.cols = (room && room.roomSettings && room.roomSettings.fourWideMode) ? COLS_4WIDE : COLS;
     this.board = Array.from({length:ROWS+HIDDEN},()=>Array(this.cols).fill(0));
     this.bag = bag;
     this.nextQueue = [];
+    // CC2 は TBP 仕様上 hold に 1 枚预先に確保されている前提（standalone と同じ）。
+    // サーバーは hold が空のままだと「ホールドで next[0]  pulled up」になり
+    // engine 側と 1 枚ずれるため、CC2 bot だけ開始時に hold へ 1 枚確保する。
+    this.holdPiece = (this.botType === 'coldclear') ? this.bag.next() : null;
     for (let i = 0; i < 6; i++) this.nextQueue.push(this.bag.next());
-    this.holdPiece = null; this.holdUsed = false;
+    this.holdUsed = false;
     this.score = 0; this.lines = 0; this.lvl = 1;
     this.combo = -1; this.b2b = false; this.alive = true; this.ren = 0; this.locking = false;
     this.garbageQueue = [];
@@ -2799,6 +3254,7 @@ class BotPlayer {
     // Stats tracking
     this.startTime = Date.now();
     this.pieceCount = 0;
+    this.lockCount = 0;
     this.totalAttackSent = 0;
     this.totalGarbageSent = 0;
     this.totalGarbageCleared = 0;
@@ -2827,15 +3283,50 @@ class BotPlayer {
     return q;
   }
 
+  refreshStats(){
+    const elapsedSec = Math.max(0.001, (Date.now() - this.startTime) / 1000);
+    if (elapsedSec <= 1) return false;
+    this.pps = (this.lockCount || 0) / elapsedSec;
+    this.apm = (this.totalAttackSent / elapsedSec) * 60;
+    this.vs = ((this.totalAttackSent + this.totalGarbageCleared) / Math.max(1, this.lockCount || 1)) * this.pps * 100;
+    this.tuneVsPps();
+    return true;
+  }
+  tuneVsPps(){
+    if (!this.targetVs || this.targetVs <= 0) return;
+    const now = Date.now();
+    if (!this._vsTuneAt) { this._vsTuneAt = now; return; }
+    if (now - this._vsTuneAt < 4000) return;
+    this._vsTuneAt = now;
+    if ((this.lockCount || 0) < 15) return;
+    if ((now - this.startTime) < 10000) return;
+    const cur = this.vs || 0;
+    if (!(cur > 0)) return;
+    this._vsAvg = (this._vsAvg == null) ? cur : (this._vsAvg * 0.6 + cur * 0.4);
+    const avg = Math.max(0.1, this._vsAvg);
+    let factor = 1 + 0.2 * (this.targetVs / avg - 1);
+    factor = Math.max(0.97, Math.min(1.03, factor));
+    const specPps = (this._rankSpec && this._rankSpec.rankPps > 0) ? this._rankSpec.rankPps
+      : ((this._rankSpec && this._rankSpec.botPps > 0) ? this._rankSpec.botPps : 0);
+    if (specPps > 0 && !(this._tuneBasePps > 0)) this._tuneBasePps = specPps;
+    const base = this._tuneBasePps > 0 ? this._tuneBasePps : this.botPps;
+    const next = Math.max(base * 0.9, Math.min(base * 1.1, this.botPps * factor));
+    this.botPps = Math.max(0.1, Math.min(4.0, next));
+  }
+  startStatsTimer(){
+    if (this._statsTimer) return;
+    this._statsTimer = setInterval(()=>{
+      if (!this.alive) return;
+      if (!this.refreshStats()) return;
+      io.to(this.roomId).emit('bot_stats_update',{id:this.id,pps:this.pps,apm:this.apm,vs:this.vs});
+    },250);
+  }
+  stopStatsTimer(){
+    if (this._statsTimer){clearInterval(this._statsTimer);this._statsTimer=null;}
+  }
   spawnPiece() {
     this.pieceCount++;
-    const now = Date.now();
-    const elapsedSec = (now - this.startTime) / 1000;
-    if (elapsedSec > 1) {
-      this.pps = this.pieceCount / elapsedSec;
-      this.apm = (this.totalAttackSent / elapsedSec) * 60;
-      this.vs = ((this.totalAttackSent + this.totalGarbageCleared) / elapsedSec) * 60;
-    }
+    this.refreshStats();
     const type = this.nextQueue.shift();
     this.nextQueue.push(this.bag.next());
     const spawnX = Math.floor((this.cols - 4) / 2);
@@ -3304,11 +3795,35 @@ class BotPlayer {
       } else {
         const src = this.board[sr];
         const r = new Array(cols);
-        for (let c = 0; c < cols; c++) r[c] = src[c] ? src[c] : null;
+        // TBP の board は Option<char>（ピース文字 or null）。ゴミ行の 'G' や
+        // ロック行の 'R' は engine が解釈できないため通常ピース文字へ寄せる。
+        for (let c = 0; c < cols; c++) r[c] = src[c] ? (CC2_PIECE_LETTERS.has(src[c]) ? src[c] : 'T') : null;
         rows.push(r);
       }
     }
     return rows;
+  }
+
+  // CC2 の一時的な失敗（検索タイムアウト等）は QP ではエンジンを
+  // 作り直して再試行する。通常 AI は最後の手段としてのみ使う。
+  _cc2Recover(onDone, reason) {
+    const room = rooms[this.roomId];
+    const qp = !!(room && room.quickPlayMode);
+    this._cc2Failures = (this._cc2Failures || 0) + 1;
+    if (qp && this._cc2Failures <= 5) {
+      try { if (this._cc2Engine) this._cc2Engine.dispose(); } catch (e) {}
+      this._cc2Engine = null;
+      this._cc2Started = false;
+      this._cc2Gen = (this._cc2Gen || 0) + 1;
+      console.warn(`[CC2] ${this.name}: ${reason}; restarting engine (${this._cc2Failures}/5)`);
+      setTimeout(() => {
+        if (this.alive && this.currentPiece) this._thinkCC2(onDone);
+        else if (onDone) onDone();
+      }, 50);
+      return;
+    }
+    console.warn(`[CC2] ${this.name}: ${reason}; fallback normal AI`);
+    this._thinkNormalAI(onDone);
   }
 
   _thinkCC2(onDone) {
@@ -3327,20 +3842,18 @@ class BotPlayer {
     const cc2Cfg = cc2Weights.roomConfig(room && room.roomSettings);
     if (!this._cc2Engine ||
         (this._cc2Engine.cfgSig !== cc2Cfg.sig && Date.now() - this._cc2Engine.bornAt > 1500)) {
-      this._cc2Engine = new CC2Engine(this.name, cc2Cfg);
+      this._cc2Engine = new NativeCC2Engine(this.name, cc2Cfg);
       this._cc2Gen = (this._cc2Gen || 0) + 1;
+      this._cc2Started = false;
       console.log(`[CC2] ${this.name}: engine created (${cc2Cfg.sig || 'default weights'})`);
     }
     const gen = this._cc2Gen;
     const eng = this._cc2Engine;
     if (!eng || eng.errored) {
-      console.warn(`[CC2] ${this.name}: engine unavailable, fallback normal AI (${eng && eng.errored})`);
-      this._thinkNormalAI(onDone);
+      this._cc2Recover(onDone, `engine unavailable (${eng && eng.errored})`);
       return;
     }
     if (typeof eng.checkReady !== 'function' || !eng.checkReady()) {
-      // wasm の初期化は数百ms〜数秒かかることがある。作成直後は再試行し、
-      // 5秒経っても ready にならなければ通常AIへフォールバックする。
       setTimeout(() => {
         try {
         if (gen !== this._cc2Gen) { if (onDone) onDone(); return; }
@@ -3350,69 +3863,135 @@ class BotPlayer {
         } else if (eng.bornAt && Date.now() - eng.bornAt < 5000) {
           this._thinkCC2(onDone);
         } else {
-          console.warn(`[CC2] ${this.name}: engine init timeout, fallback normal AI`);
-          this._thinkNormalAI(onDone);
+          this._cc2Recover(onDone, 'engine init timeout');
         }
       } catch(e) { console.error('[CC2] thinkCC2 timeout error:', e); if (onDone) onDone(); }
       }, 300);
       return;
     }
 
-    // TBP: start（現在ミノ + 次6枚 / hold / combo / b2b）→ suggest
-    // Match CC2 standalone protocol (coldclear2-standalone.html): 10x40 board, hold always present (null allowed), bag_state []
-    const queue = [this.currentPiece.type, ...this.nextQueue.slice(0, 6)].filter(Boolean);
-    const tbpBoard = this._toCcbBoard();
-    const startMsg = {
-      type: 'start',
-      holdEnabled: true,
-      board: tbpBoard,
-      queue,
-      hold: this.holdPiece ? this.holdPiece : null,
-      combo: Math.max(0, (this.combo|0)),
-      back_to_back: !!this.b2b,
-      randomizer: { type: 'seven_bag', bag_state: [] },
-      ...(this._cc2Engine && this._cc2Engine.cfg && this._cc2Engine.cfg.patchBuf ? { config: this._cc2Engine.cfg } : {}),
-    };
-    this._cc2Engine.send(startMsg);
+    // ── TBP（persistent）: start は1回だけ → suggest → play → new_piece ──
+    // standalone と同じ流れ。start を毎手送ると非同期検索の競合で
+    // 古い state の suggestion が混ざるため、engine 側に state を持たせる。
+    const needStart = !this._cc2Started;
+    if (needStart) {
+      // standalone と同じ queue 長（current + 5 = 6）。これより長くすると
+      // engine 側の queue と server の nextQueue がずれて先読みが崩れる。
+      const queue = [this.currentPiece.type, ...this.nextQueue.slice(0, 5)].filter(Boolean);
+      const tbpBoard = this._toCcbBoard();
+      const startMsg = {
+        type: 'start',
+        board: tbpBoard,
+        queue,
+        hold: this.holdPiece ? this.holdPiece : null,
+        combo: Math.max(0, (this.combo|0)),
+        back_to_back: !!this.b2b,
+        randomizer: { type: 'seven_bag', bag_state: [] },
+        // ※ config に search 設定（threads/move_time/speculate 等）を渡すと
+        //   エンジンが余分な suggestion を返して prestate がずれるため、
+        //   weights パッチ用の情報のみを渡す（standalone と同じ）。
+        ...(eng.cfg && eng.cfg.patchBuf ? { config: eng.cfg } : {})
+      };
+      eng.clearSuggestions();
+      eng.send(startMsg);
+      this._cc2Started = true;
+    }
 
-    // CC2 の探索はイベントループに依存するため、start と suggest の間に
     // 一定の間隔を空ける（直列送信だと空 suggestion になる）
+    const tSuggest = Date.now();
     setTimeout(() => {
       if (gen !== this._cc2Gen) { if (onDone) onDone(); return; }
       if (!this.alive || !this.currentPiece || !this._cc2Engine) { if (onDone) onDone(); return; }
       this._cc2Engine.send({ type: 'suggest' });
-    }, 10);
+    }, 0);
 
     const t0 = Date.now();
+    // 探索待ちの上限。PPS 制御（startAutonomous の wait）で行間にczasを
+    // 入れるため、探索時間が目標 PPS を超えても通常AIへ落とさずに待つ。
+    const searchBudget = Math.max(5000, this.thinkDelay * 8);
+    // engine は前のサイクルで走っている検索の結果を後から返してくることが
+    // あるので、現在の state と整合しない suggestion は捨てて次の proposal を待つ。
+    let staleCount = 0;
     const poll = () => {
       if (gen !== this._cc2Gen) { if (onDone) onDone(); return; }
       if (!this.alive || !this._cc2Engine) { if (onDone) onDone(); return; }
       const sug = this._cc2Engine.takeSuggestion();
       if (sug && sug.moves && sug.moves.length > 0) {
-        // season1: allspin はスピン扱いされない → T-spin 中心の B2B を優先。
-        // サーバー側の全配置探索と CC2 提案を同基準で採点し最良を選択する。
+        this._cc2LastSearchMs = Date.now() - tSuggest;
         if (room && room.roomSettings && room.roomSettings.season1Mode) {
           if (this._cc2Season1Best(sug.moves, onDone)) return;
-          console.warn(`[CC2] ${this.name}: season1 placement invalid, fallback normal AI`);
-          this._thinkNormalAI(onDone);
+          this._cc2Recover(onDone, 'season1 placement invalid');
           return;
         }
-        if (this._applyCC2Move(sug.moves[0], onDone)) return;
-        console.warn(`[CC2] ${this.name}: invalid move, fallback normal AI`);
-        this._thinkNormalAI(onDone);
+        const m = this._cc2MatchLocation(sug.moves[0]);
+        if (m) {
+          this._cc2Failures = 0;
+          const garbageBefore = this.totalGarbageReceived;
+          const mv = sug.moves[0];
+          const done = () => {
+            if (!this.alive) { if (onDone) onDone(); return; }
+            const e2 = this._cc2Engine;
+            if (!e2) { if (onDone) onDone(); return; }
+            if (this.totalGarbageReceived !== garbageBefore) {
+              // ゴミが盤面に来たので engine の state を取り直す
+              this._cc2Started = false;
+            } else {
+              // 実際に置いた一手と queue の補充を engine に伝える
+              // standalone と同じ順序: new_piece（補充）→ play
+              // server の nextQueue は6枚（先頭が次に落ちるピース）。
+              // engine 側の queue は play 後 current+5 なので、末尾2枚を補充する。
+              for (const p of this.nextQueue.slice(-2)) {
+                if (p) e2.send({ type: 'new_piece', piece: p });
+              }
+              e2.send({ type: 'play', move: mv });
+            }
+            if (onDone) onDone();
+          };
+          this.executePlacement({ rot: m.rot, x: m.x, y: m.y, exactY: true, useHold: m.useHold, wasKicked: m.wasKicked }, done);
+          return;
+        }
+        staleCount++;
+        if (staleCount <= 8 && Date.now() - t0 <= searchBudget) {
+          // engine には古い state の検索結果が返ってきているので、
+          // engine の state を取り直して検索し直させる
+          this._cc2Started = false;
+          this._cc2Engine.send({ type: 'start', board: this._toCcbBoard(), queue: [this.currentPiece.type, ...this.nextQueue.slice(0, 5)].filter(Boolean), hold: this.holdPiece || null, combo: Math.max(0, this.combo | 0), back_to_back: !!this.b2b, randomizer: { type: 'seven_bag', bag_state: [] } });
+          this._cc2Started = true;
+          this._cc2Engine.send({ type: 'suggest' });
+          setTimeout(poll, 0);
+          return;
+        }
+        this._cc2Recover(onDone, 'invalid move');
         return;
       }
-      if (Date.now() - t0 > 3000) {
-        console.warn(`[CC2] ${this.name}: suggestion timeout, fallback normal AI`);
-        this._thinkNormalAI(onDone);
+      if (sug) {
+        // 空 suggestion は「検索がまだ完了していない」だけなので、古い state と
+        // 決めつけて start し直したり、即フォールバックしない。少し間隔を空けて
+        // suggest を再要求し、最初の有効な手が返るまで待つ。
+        if (Date.now() - t0 <= searchBudget) {
+          setTimeout(() => {
+            if (gen !== this._cc2Gen) { if (onDone) onDone(); return; }
+            if (!this.alive || !this.currentPiece || !this._cc2Engine) { if (onDone) onDone(); return; }
+            this._cc2Engine.send({ type: 'suggest' });
+            poll();
+          }, 25);
+          return;
+        }
+        this._cc2Recover(onDone, 'empty suggestion');
         return;
       }
-      setTimeout(poll, 10);
+
+      if (Date.now() - t0 > searchBudget) {
+        if (!this._qpCompanion) this._cc2Recover(onDone, 'suggestion timeout');
+        else this._thinkNormalAI(onDone);
+        return;
+      }
+      setTimeout(poll, 0);
     };
-    setTimeout(poll, 30);
+    setTimeout(poll, 0);
     } catch (e) {
-      console.error(`[CC2] ${this.name}: think error, fallback normal AI:`, e);
-      this._thinkNormalAI(onDone);
+      console.error(`[CC2] ${this.name}: think error:`, e);
+      this._cc2Recover(onDone, 'think error');
     }
   }
 
@@ -3470,7 +4049,10 @@ class BotPlayer {
 
   _applyCC2Move(mv, onDone) {
     const m = this._cc2MatchLocation(mv);
-    if (!m) return false;
+    if (!m) {
+      console.warn(`[CC2] ${this.name}: invalid move (type=${mv && mv.location && mv.location.type} cur=${this.currentPiece && this.currentPiece.type} hold=${this.holdPiece} next=${JSON.stringify(this.nextQueue.slice(0, 4))})`);
+      return false;
+    }
     this.executePlacement({ rot: m.rot, x: m.x, y: m.y, exactY: true, useHold: m.useHold, wasKicked: m.wasKicked }, onDone);
     return true;
   }
@@ -3574,6 +4156,7 @@ class BotPlayer {
 
     // ── COLD CLEAR 2 (server-side WASM) ─────────────────────────────
     if (this.botType === 'coldclear') {
+      // 常にCC2を使用（通常AIへのフォールバックは行わない）
       return this._thinkCC2(onDone);
     }
 
@@ -3683,7 +4266,7 @@ class BotPlayer {
       this.holdPiece,
       this.b2b, Math.max(0, this.combo),
       this.lvl, this.level, this.ren,
-      pcBonus
+      pcBonus, this.targetVs > 0
     );
 
     if (placement) {
@@ -3741,6 +4324,7 @@ class BotPlayer {
 
     this._animatePlacement(type, rot, x, targetY, needsSoftDrop, wasKicked, () => {
       this._lockPiece(type, rot, x, targetY, wasKicked);
+      this._lastPlacementAt = Date.now();
       if (onDone) onDone();
     });
   }
@@ -3757,10 +4341,14 @@ class BotPlayer {
     if (room && this.cols === COLS) {
       const path = this._buildVisualPath(type, rot, x, targetY);
       if (path.length >= 2) {
-        const STEP_MS = 42;
-        const dur = Math.max(120, Math.min(900, (path.length - 1) * STEP_MS));
+        const STEP_MS = 2;
+        const dur = Math.max(4, Math.min(120, (path.length - 1) * STEP_MS));
         const animSeq = this._animSeq || 0;
         io.to(this.roomId).emit('bot_piece_path', { id: this.id, type, path, stepMs: STEP_MS, dur });
+        if (this._qpCompanion && this.botPps >= 4) {
+          if (done) done();
+          return;
+        }
         this._animTimer = setTimeout(() => {
           this._animTimer = null;
           if (animSeq !== (this._animSeq || 0) || !this.alive) return;
@@ -3968,6 +4556,7 @@ class BotPlayer {
     this.lastPlacements.push(x);
     if (this.lastPlacements.length > 5) this.lastPlacements.shift();
     this.pcPiecesPlaced++;
+    this.lockCount = (this.lockCount || 0) + 1;
     // 長期間PCできなければ失敗カウントを増やす（thinkで判定）
     // pcHuntModeは常時オン（continual PC cycle）
 
@@ -3983,6 +4572,8 @@ class BotPlayer {
     this.totalGarbageCleared += garbageCountInClear;
 
     const { board: clearedBoard, lines, clearedRows } = clearLines(b);
+    const botAllClear = lines > 0 && clearedBoard.every(r=>r.every(c=>c===0));
+    const colorClear = lines > 0 && !botAllClear && isGarbageOnlyBoard(clearedBoard);
 
     // ── Bomb mode: detect bombs on original board before line clears ──
     let bombAttack = 0;
@@ -4032,29 +4623,50 @@ class BotPlayer {
     const isMini = effectiveSpin === 'MINI_TSPIN';
     const isAnySpin = !!effectiveSpin && effectiveSpin !== 'MINI_TSPIN';
     const season1 = room && room.roomSettings && room.roomSettings.season1Mode;
-    const isB2Bable = season1 ? (isTSpin || lines === 4) : (lines === 4 || (!!effectiveSpin && lines > 0));
+    const isB2Bable = season1 ? (isTSpin || lines === 4 || botAllClear || colorClear) : (lines === 4 || (!!effectiveSpin && lines > 0) || botAllClear || colorClear);
     const wasB2B = this.b2b;
     const isB2B = wasB2B && isB2Bable;
     const _hasWarlock = hasMod(room, this.id, 'warlock');
     const _hasAllspin = hasMod(room, this.id, 'allspin');
 
-    let attack = 0;
-    if (lines === 4) attack = 3;
-    else if (isTSpin && lines === 3) attack = 5;
-    else if (isTSpin && lines === 2) attack = 3;
-    else if (isTSpin && lines === 1) attack = 2;
-    else if (isMini && lines === 2) attack = 1;
-    else if (isMini && lines === 1) attack = 1;
+    // 基本攻撃力: single0/double1/triple2/quad3 / T-spin single2,double4,triple6
+    let baseAttack = 0;
+    if (lines === 4) baseAttack = 3;
+    else if (isTSpin) baseAttack = {1:2,2:4,3:6}[lines] || 0;
+    else if (isMini) baseAttack = {1:1,2:1}[lines] || 0;
     else if (isAnySpin && lines >= 1) {
-      attack = (_hasAllspin || _hasWarlock) ? lines * 2 : lines;
+      baseAttack = season1 ? ((_hasAllspin || _hasWarlock) ? lines * 2 : lines) : ({1:0,2:1,3:2,4:3}[lines] || lines - 1);
     }
-    else if (lines === 3) attack = 3; // 強化: 3->3
-    else if (lines === 2) attack = 1; 
-    else if (lines === 1) attack = 0;
-    // クイックプレイ限定: botも通常1ライン消しでは最低1ライン送る
-    if (qpIsQuickRoom(room) && lines === 1 && attack === 0) attack = 1;
+    else baseAttack = {1:0,2:1,3:2,4:3}[lines] || 0;
     this._b2bBreakHoles3 = 0;
     const puyotet = room && room.roomSettings && room.roomSettings.puyotetMode;
+    const _prevRen = this.ren; // バッチコンボ用: コンボ更新前のren値
+    if (lines > 0) {
+      this.combo++;
+      this.ren++;
+    } else {
+      this.combo = -1;
+      this.ren = 0;
+    }
+
+    // コンボ数（0基準: 連続消去の1本目が0 / UIのCOMBO表示と同じ）
+    // Magic MOD: ren-1 を用いる
+    const _magicRen = hasMod(room, this.id, 'magic');
+    const comboCount = _magicRen ? Math.max(0, this.ren - 1) : this.combo;
+
+    // コンボ計算済み攻撃力（基本攻撃力>=1: 基本*(1+0.25*コンボ) / 基本0: ln式）
+    let attack = 0;
+    if (baseAttack >= 1) {
+      attack = Math.floor(baseAttack * (1 + 0.25 * comboCount));
+    } else if (comboCount <= 1) {
+      attack = 0;
+    } else {
+      attack = Math.floor(Math.log(1 + 1.25 * comboCount));
+    }
+    // クイックプレイ限定: 0コンボのsingleは1
+    if (qpIsQuickRoom(room) && lines === 1 && baseAttack === 0 && this.combo === 0) attack = 1;
+
+    // B2B bonus
     if (season1) {
       // B2B bonus based on count table (only on B2B-able clears)
       if (isB2Bable) {
@@ -4065,9 +4677,9 @@ class BotPlayer {
         else if (this.b2bCount >= 2) attack += 1;
       }
     } else if (puyotet) {
-      if (isB2B && attack > 0) attack += 1;
+      if (isB2B) attack += 1;
     } else {
-      if (isB2B && attack > 0) {
+      if (isB2B) {
         attack += _hasWarlock ? 2 : 1;
       }
       if (wasB2B && !isB2Bable && lines > 0 && this.b2bCount >= 4) {
@@ -4078,20 +4690,12 @@ class BotPlayer {
       }
     }
 
-    const _prevRen = this.ren; // バッチコンボ用: コンボ更新前のren値
-    if (lines > 0) {
-      this.combo++;
-      this.ren++;
-    } else {
-      this.combo = -1;
-      this.ren = 0;
-    }
-
     // Update B2B state
     if (lines > 0) {
       if (isB2Bable) {
-        if (this.b2b) this.b2bCount++;
-        else this.b2bCount = 1;
+        const b2bStep = colorClear ? 3 : 1;
+        if (this.b2b) this.b2bCount += b2bStep;
+        else this.b2bCount = b2bStep;
         this.b2b = true;
       } else {
         this.b2b = false;
@@ -4154,20 +4758,12 @@ class BotPlayer {
     // ── Final attack formula ─────────────────────────────────────
     if (room && room.roomSettings && room.roomSettings.puyotetMode) {
       attack = attack + Math.min(this.ren, 10);
-    } else {
-      // ── Quad/TSD: adds ren directly (replaces combo bonus) ───
-      const _magicRen = hasMod(room, this.id, 'magic');
-      if (lines === 4 || (isTSpin && lines === 2)) {
-        attack += _magicRen ? Math.max(0, this.ren - 1) : this.ren;
-      } else {
-        const comboBonus = _magicRen ? Math.max(0, this.ren - 1) : Math.floor(Math.max(0, this.ren + 2) / 4);
-        attack = attack + comboBonus;
-      }
     }
+    // コンボ計算済み攻撃力は上で算出済み（旧 ren/コンボボーナスは新式で置換）
 
     if (allClear) {
       if ((room && room.roomSettings && room.roomSettings.season1Mode) || (room && room.roomSettings && room.roomSettings.puyotetMode)) {
-        attack = 10 + attack; // season1/puyotet: fixed 10
+        attack = 5; // season1/puyotet: fixed 5
       } else {
         attack = 5 + attack;  // 5段 + tetris firepower stacks
       }
@@ -4237,12 +4833,16 @@ class BotPlayer {
             this.garbageQueue.unshift({lines: g.lines - i, fromId: g.fromId, readyAt: now + 500, holeCol: this._lastGarbageHoleCol>=0?this._lastGarbageHoleCol:0, holes3: g.holes3, serial: g.serial, end: g.end, seriality: g.seriality});
             break;
           }
-          // 直列穴指定(duo hard)は全行同じ列。それ以外は seriality（mに応じた直列度）%で上の穴と同じ列、あとはランダム
+          // QPイベントの messiness 由来 seriality を優先する（seriality=1 のときだけ完全直列）
           let hc;
-          if(g.serial && g.holeCol!==undefined){
+          const hardDuoSer=(room&&room._qpEventMessiness!==undefined&&room._qpEventMessiness!==null)?qpGarbageSeriality(room,this):null;
+          const gser=hardDuoSer!==null?hardDuoSer:((g.seriality!==undefined&&g.seriality!==null)?g.seriality:(g.serial?1:0.3));
+          if(g.serial && g.holeCol!==undefined && gser>=1){
             hc=g.holeCol;
-          }else if(this._lastGarbageHoleCol>=0&&Math.random()<(g.seriality!==undefined&&g.seriality!==null?g.seriality:0.3)){
+          }else if(this._lastGarbageHoleCol>=0&&Math.random()<gser){
             hc=this._lastGarbageHoleCol;
+          }else if(hardDuoSer!==null){
+            hc=Math.floor(Math.random()*this.cols);
           }else{
             hc=g.holeCol!==undefined?g.holeCol:Math.floor(Math.random()*this.cols);
           }
@@ -4270,6 +4870,7 @@ class BotPlayer {
           this._lastGarbageHoleCol=hc;
         }
       }
+      qpAnchorHardDuoPermanent(this.board);
       _garbageApplied = linesToAdd > 0;
     } else if (remaining.length > 0) {
       // コンボ中は適用しなかったゴミをキューに戻す（500ms待ち）
@@ -4283,18 +4884,22 @@ class BotPlayer {
       if (qpIsQuickRoom(room)) {
         this.totalAttackSent += attack;
         // 相殺分は m には寄与しない（全モード共通）。
-        // XPは非エキスパートのみ相殺分も寄与させる。
+        // XPは非エキスパート・非dropのみ相殺分も寄与させる。
         const botExpert = !!(room.roomSettings && room.roomSettings.expertMode);
+        const botDrop = qpDropActive(room, this);
+        const botModePenalty = (botExpert || botDrop) && !qpIsNeutralBot(room, this);
         const botCancelled = Math.max(0, botCancelledByGarbage || 0);
         const b2bBreakMExtra = this._b2bBreakMBonus || 0;
         this._b2bBreakMBonus = 0;
-        qpGainLines(room, this.id, attack + b2bBreakMExtra, attack + (botExpert ? 0 : botCancelled) + b2bBreakMExtra);
+        qpGainLines(room, this.id, attack + b2bBreakMExtra, attack + (botModePenalty ? 0 : botCancelled) + b2bBreakMExtra);
         // duo: 相方がダウン中なら、ライン消去1回につき復活カウントを1進める
         qpAdvanceRevive(room, this.id, (lines > 0 || (clearedRows && clearedRows.length)) ? 1 : 0);
         if (clearedRows && clearedRows.length > 0) {
         }
         const target = qpTargetOf(room, this.id);
         if (target) qpSendLines(room, this.id, target, attack, clearedRows || [], x, y);
+        // hard duo: 相殺に使われた分も半分（切り上げ）を相方へ送る
+        if (botCancelled > 0) qpSendDuoFriendlyFire(room, this.id, botCancelled, 0, 0);
         qpBroadcast(room);
       } else {
         const batchCombo = room.roomSettings && room.roomSettings.batchComboMode;
@@ -4373,6 +4978,7 @@ class BotPlayer {
       io.to(this.roomId).emit('bot_update', {
         id: this.id,
         board: this.board.map(r=>r.map(c=>c||0)),
+        qpPermanentRows: qpPermanentRowCount(this.board),
         score: this.score, lines: this.lines, level: this.lvl,
         nextPieces: this.nextQueue.slice(0,5),
         holdPiece: this.holdPiece,
@@ -4380,6 +4986,7 @@ class BotPlayer {
         b2bCount: this.b2bCount,
         pps: this.pps,
         apm: this.apm,
+        vs: this.vs,
         garbageQueue: this.garbageQueue,
         bombExplodedCells: bombAttack > 0 ? bombExplodedCells : undefined
       });
@@ -4427,36 +5034,50 @@ class BotPlayer {
     this.garbageQueue.push({ lines, fromId, readyAt: Date.now()+delay, holeCol: hc, holes3: holes3 || 0, serial: !!serial, end: _end, seriality: (seriality===undefined||seriality===null)?0.3:seriality });
   }
 
-  startAutonomous(extraDelay = 0) {
+  startAutonomous(extraDelay = 0, immediateFirst = false) {
     if (this.thinkTimer) return;
+    const gen = (this._autoGen = (this._autoGen || 0) + 1);
     const tick = () => {
-      if (!this.alive) return;
+      if (gen !== this._autoGen || !this.alive) return;
       const room = rooms[this.roomId];
       if (!room || room.shogiMode) return;
       if (!room.started && !(room.quickPlayMode && room._qpStandby)) return;
       // Use setTimeout(0) to yield to other pending timers (other bots)
       this.thinkTimer = setTimeout(() => {
+        if (gen !== this._autoGen) return;
         const t0 = Date.now();
         this.think(() => {
-          if (!this.alive) return;
+          if (gen !== this._autoGen || !this.alive) return;
           // PPS制御: think実行時間を差し引いた残り時間だけ待って次へ
           // botPps は対戦中でも変更されるため、開始時に固定せず毎周期 this.thinkDelay を読み直す
           const elapsed = Date.now() - t0;
-          const wait = Math.max(30, this.thinkDelay - elapsed);
+          const wait = Math.max(0, this.thinkDelay - elapsed);
           this.thinkTimer = setTimeout(tick, wait);
         });
       }, 0);
     };
-    this.thinkTimer = setTimeout(tick, extraDelay + this.thinkDelay);
+    const begin = () => {
+      if (gen !== this._autoGen) return;
+      this.startTime = Date.now();
+      this._lastPlacementAt = Date.now();
+      this.thinkTimer = setTimeout(tick, immediateFirst ? 0 : this.thinkDelay);
+    };
+    this.thinkTimer = setTimeout(begin, extraDelay);
   }
 
   stop() {
+    this.stopStatsTimer();
+    this._autoGen = (this._autoGen || 0) + 1;
     if (this.thinkTimer) { clearTimeout(this.thinkTimer); this.thinkTimer = null; }
     if (this._animTimer) { clearTimeout(this._animTimer); this._animTimer = null; }
     this._animSeq = (this._animSeq || 0) + 1;
     this._cc2Gen = (this._cc2Gen || 0) + 1;
     this.alive = false;
-    if (this._cc2Engine) { this._cc2Engine = null; }
+    if (this._cc2Engine) {
+      // WASM の探索スレッドを解放（放置 bot が CPU を掴み続けるのを防ぐ）
+      try { if (typeof this._cc2Engine.dispose === 'function') this._cc2Engine.dispose(); } catch (e) {}
+      this._cc2Engine = null;
+    }
   }
 }
 
@@ -4464,13 +5085,14 @@ class BotPlayer {
 // 録画した配置を時系列で再生し、フレームが尽きたら通常AIへフォールバック。
 // 猶予ライン (20 - 一番上のゴミ位置) を超えるゴミが届いたらゲームオーバー。
 class ReplayBot extends BotPlayer {
-  constructor(id, name, roomId, bag, record, botPps = 1.0, level = 3) {
+  constructor(id, name, roomId, bag, record, botPps = 1.0, level = 3, ppsLock = false) {
     super(id, name, level, roomId, bag, null, 'normal', botPps);
     this.botType = 'replay';
     this._replay = record || null;
     this._frames = (record && Array.isArray(record.frames)) ? record.frames.slice() : [];
     this._frameIdx = 0;
     this._lastFrameT = null;
+    this._ppsLock = !!ppsLock;
   }
   resetReplay() { this._frameIdx = 0; this._lastFrameT = null; }
   think(cb) {
@@ -4485,24 +5107,28 @@ class ReplayBot extends BotPlayer {
         this.executePlacement({ rot, x: pp.x, y: pp.y, exactY: false, useHold: false, wasKicked: false }, cb);
         return;
       }
-      // 記録と不一致（ホールド等）→ フレームを進めて通常AIへ委譲
+      // 記録と不一致（ホールド等）→ フレームを進めて CC2 へ委譲
       this._frameIdx++;
     }
-    super.think(cb);
+    this._thinkCC2(cb);
   }
   startAutonomous(extraDelay = 0) {
     if (this.thinkTimer) return;
+    const gen = (this._autoGen = (this._autoGen || 0) + 1);
     const tick = () => {
-      if (!this.alive) return;
+      if (gen !== this._autoGen || !this.alive) return;
       const room = rooms[this.roomId];
       if (!room || room.shogiMode) return;
       if (!room.started && !(room.quickPlayMode && room._qpStandby)) return;
       this.thinkTimer = setTimeout(() => {
+        if (gen !== this._autoGen) return;
         const t0 = Date.now();
         this.think(() => {
-          if (!this.alive) return;
+          if (gen !== this._autoGen || !this.alive) return;
           let wait = 520;
-          if (this._frameIdx < this._frames.length) {
+          if (this._ppsLock) {
+            wait = this.thinkDelay;
+          } else if (this._frameIdx < this._frames.length) {
             const f = this._frames[this._frameIdx];
             if (typeof f.timestamp === 'number' && this._lastFrameT !== null) {
               wait = Math.max(45, Math.min(2000, f.timestamp - this._lastFrameT));
@@ -4544,7 +5170,7 @@ class ReplayBot extends BotPlayer {
 // ── Room helpers ──────────────────────────────────────────────────
 function createRoom(roomId) {
   rooms[roomId] = {
-    _rid: roomId, quickPlayMode: false,
+    _rid: roomId, quickPlayMode: false, rankedMode: false, rankPointTarget: 3,
     players: [], bots: [], started: false, host: null, chat: [],
     bagSeed: Math.floor(Math.random()*1000000),
     mutationMode: false, mutationSeed: 0, shogiMode: false,
@@ -4564,6 +5190,8 @@ function createRoom(roomId) {
       slowMode: false,           // スローモード（非コンボ時1ラインずつせり上がり）
       season1Mode: false,        // シーズン1モード（B2Bカウント制ボーナス）
       batchComboMode: false,     // バッチコンボモード（コンボ中に攻撃を蓄積、終了時に一括送信）
+      sevenPointMode: false,     // 7点マッチ（ラウンド勝者に1点、先に目標点でセット終了）
+      pointTarget: 7,            // 7点マッチの目標ポイント
       targetMode: 'random',      // 攻撃対象の決め方: 'random'=ランダムな1人へ全火力 / 'spread'=生存者全員へ分散
       expertMode: false,         // QPエキスパート: ゴミ準備3秒・XP減衰1.5倍・相殺分はm/climb上昇なし（非エキスパートはXPのみ寄与）・穴ズレ+10%・即時出現
       boardRows: 20,             // 盤面の高さ（20以外はBot不可）
@@ -4585,6 +5213,15 @@ function createRoom(roomId) {
 }
 function getRoom(roomId) { return rooms[roomId]; }
 function allPlayers(room) { return [...room.players, ...room.bots]; }
+function addSpectator(room, socket, name) {
+  if (!room.spectators) room.spectators = [];
+  room.spectators = room.spectators.filter(s => s.id !== socket.id && s.name !== name);
+  room.spectators.push({ id: socket.id, name });
+  socket.join(room._rid);
+  socket.roomId = room._rid;
+  socket.playerName = name;
+  lastRoom[name] = room._rid;
+}
 
 // 試合終了時にライブなボットインスタンスを、ロビー表示・次試合で再利用できる
 // プレーンな entry に戻す。これをせず room.bots=[] にすると、試合終了と同時に
@@ -4594,7 +5231,8 @@ function botsToEntries(room) {
   room.bots = room.bots.map(b => ({
     id: b.id, name: b.name, isBot: true,
     botLevel: b.botLevel, botType: b.botType, botPps: b.botPps,
-    alive: true, mod: b.mod
+    alive: true, mod: b.mod,
+    _rankSpec: b._rankSpec, _rankTR: b._rankTR, targetVs: b.targetVs, targetApm: b.targetApm
   }));
 }
 
@@ -4725,10 +5363,54 @@ function checkGameEnd(roomId) {
     if (qpIsQuickRoom(room)) {
       qpStopRecording(roomId);
       const scores = allPlayers(room).map(p => ({ id: p.id, name: p.name, score: p.score||0, lines: p.lines||0, attackSent: p.totalAttackSent||0 }));
-      io.to(roomId).emit('game_end', {
-        winner: null, winnerName: 'Quick Play', scores,
-        quickPlay: true, isSolo: true, hostId: room.host
-      });
+      if (qpIsRankedRoom(room)) {
+        const qp = qpEnsureState(room);
+        const standings = qpGetRankList(room);
+        const human = room.players.find(p => !p.isBot) || room.players[0];
+        const roundWinner = standings[0] || null;
+        const pm = room.pointMatch || {round:1,target:room.rankPointTarget,points:{},totalPieces:0,totalAttackSent:0,totalElapsedMs:0};
+        if (roundWinner) pm.points[roundWinner.id] = (pm.points[roundWinner.id] || 0) + 1;
+        const st = human ? qp.players[human.id] : null;
+        if (human && st) {
+          pm.totalPieces += human.pieceCount || 0;
+          pm.totalAttackSent += human.totalAttackSent || 0;
+          pm.totalElapsedMs += Math.max(1, Date.now() - (room.startTime || Date.now()));
+        }
+        room.pointMatch = pm;
+        const matchWinnerId = Object.keys(pm.points).find(id => pm.points[id] >= pm.target) || null;
+        const payload = {
+          winner:roundWinner ? {id:roundWinner.id,name:roundWinner.name} : null,
+          standings, points:Object.assign({},pm.points), round:pm.round, target:pm.target,
+          nextRoundInMs:3200, ranked:true, hostId:room.host, scores
+        };
+        if (matchWinnerId) {
+          const current = loadRankData(human ? human.name : 'PLAYER');
+          const nearestBot = room.bots.slice().sort((a,b)=>Math.abs((a._rankTR||0)-current.tr)-Math.abs((b._rankTR||0)-current.tr))[0];
+          const scoreFor = human ? (pm.points[human.id] || 0) : 0;
+          const scoreAgainst = human ? Object.keys(pm.points).reduce((sum,id)=>sum+(id===human.id?0:(pm.points[id]||0)),0) : 0;
+          const quickSec = Math.max(0.001, (Date.now() - ((human && human.startTime) || room.startTime || Date.now())) / 1000);
+          const quickPieces = human ? (human.lockCount || human.pieceCount || 0) : 0;
+          const quickPps = quickPieces / quickSec;
+          const quickStats = { pps: quickPps, apm: ((human && human.totalAttackSent) || 0) / quickSec * 60, vs: ((((human && human.totalAttackSent) || 0) + ((human && human.totalGarbageCleared) || 0)) / Math.max(1, quickPieces)) * quickPps * 100 };
+          const result = applyRankResult(human ? human.name : 'PLAYER', matchWinnerId === (human && human.id), nearestBot ? nearestBot._rankTR : 0, {scoreFor,scoreAgainst,target:pm.target,stats:quickStats});
+          room.rankPointTarget = rankForTR(result.after.tr).points;
+          pm.target = room.rankPointTarget;
+          payload.matchWinnerId = matchWinnerId;
+          payload.rankResult = result;
+          io.to(roomId).emit('rank_match_end', payload);
+        } else {
+          pm.round++;
+          io.to(roomId).emit('rank_end', payload);
+        }
+      } else {
+        io.to(roomId).emit('game_end', {
+          winner: null, winnerName: 'Quick Play', scores,
+          quickPlay: true, isSolo: true, hostId: room.host
+        });
+        // 死亡後は自動で再開しない（ランクドはラウンド自動継続のため対象外）
+        room._qpAwaitingStart = true;
+        room._qpStartAllowed = false;
+      }
       // 人間の状態のみリセット（ボットは継続）
       room.players.forEach(p => {
         if (!p.isBot) {
@@ -4742,6 +5424,7 @@ function checkGameEnd(roomId) {
           p.ren = 0;
         }
       });
+      if (qpIsRankedRoom(room)) room.bots.forEach(b => qpResetBot(b, room.bagSeed));
       qpResetClimb(room);
       room._qpRevive = {};
       room._qpMissions = {};
@@ -4753,7 +5436,117 @@ function checkGameEnd(roomId) {
     }
     room.bots.forEach(b => b.stop());
     const winner = room.isSolo ? null : (alive[0] || null);
-    const scores = allPlayers(room).map(p => ({ id: p.id, name: p.name, score: p.score||0, lines: p.lines||0, attackSent: p.totalAttackSent||0, garbageReceived: p.totalGarbageReceived||0 }));
+    const roundElapsedMs = Math.max(1, Date.now() - (room.startTime || Date.now()));
+    const roundSec = roundElapsedMs / 1000;
+    const activeMsFor = p => p.isBot ? Math.max(1, Date.now() - (p.startTime || room.startTime || Date.now())) : roundElapsedMs;
+    const pieceCountFor = p => p.finalPieceCount !== undefined ? p.finalPieceCount : (p.isBot ? (p.lockCount || p.pieceCount || 0) : (p.pieceCount || 0));
+    const scores = allPlayers(room).map(p => ({
+      id: p.id, name: p.name, score: p.score||0, lines: p.lines||0,
+      attackSent: p.totalAttackSent||0, garbageReceived: p.totalGarbageReceived||0,
+      pps: p.finalPps !== undefined ? p.finalPps : (pieceCountFor(p) / (activeMsFor(p) / 1000)),
+      apm: p.finalApm !== undefined ? p.finalApm : ((p.totalAttackSent||0) / (activeMsFor(p) / 1000) * 60)
+    }));
+    const match = !qpIsQuickRoom(room) ? room.pointMatch : null;
+    if (match) {
+      if (winner && match.points[winner.id] !== undefined) match.points[winner.id]++;
+      if (!match.totalActiveMs) match.totalActiveMs = {};
+      if (!match.totalGarbageCleared) match.totalGarbageCleared = {};
+      allPlayers(room).forEach(p => {
+        match.totalPieces[p.id] = (match.totalPieces[p.id]||0) + pieceCountFor(p);
+        match.totalAttackSent[p.id] = (match.totalAttackSent[p.id]||0) + (p.totalAttackSent||0);
+        match.totalGarbageCleared[p.id] = (match.totalGarbageCleared[p.id]||0) + (p.totalGarbageCleared||0);
+        match.totalActiveMs[p.id] = (match.totalActiveMs[p.id]||0) + activeMsFor(p);
+      });
+      match.totalElapsedMs += roundElapsedMs;
+      const averages = {};
+      Object.keys(match.points).forEach(id => {
+        const totalSec = Math.max(0.001, (match.totalActiveMs[id] || match.totalElapsedMs) / 1000);
+        const pieces = match.totalPieces[id] || 0;
+        const pps = pieces / totalSec;
+        averages[id] = {
+          pps,
+          apm: (match.totalAttackSent[id]||0) / totalSec * 60,
+          vs: ((match.totalAttackSent[id]||0) + (match.totalGarbageCleared[id]||0)) / Math.max(1, pieces) * pps * 100
+        };
+      });
+      const matchWinnerId = Object.keys(match.points).find(id => match.points[id] >= match.target) || null;
+      const payload = {
+        scores, points: match.points, round: match.round, target: match.target,
+        roundWinner: winner ? winner.id : null,
+        roundWinnerName: winner ? winner.name : 'Draw',
+        averages, isSolo: !!room.isSolo, hostId: room.host
+      };
+      if (matchWinnerId) {
+        let rankResult = null;
+        if (qpIsRankedRoom(room) && !room.rankResultApplied) {
+          room.rankResultApplied = true;
+          const human = room.players.find(p => !p.isBot) || room.players[0];
+          const opponent = room.bots[0];
+          const scoreFor = human ? (match.points[human.id] || 0) : 0;
+          const scoreAgainst = human ? Object.keys(match.points).reduce((sum,id)=>sum+(id===human.id?0:(match.points[id]||0)),0) : 0;
+          const humanWon = matchWinnerId === (human && human.id);
+          const opponentTRBefore = (opponent && opponent._rankTR) || room.rankOpponentTR || 0;
+          rankResult = applyRankResult(human ? human.name : 'PLAYER', humanWon, opponentTRBefore, {scoreFor,scoreAgainst,target:match.target,stats:human?averages[human.id]:null});
+          let botRankResult = null;
+          if (opponent && opponent._rankBotKey) {
+            botRankResult = applyRankResult(opponent._rankBotKey, !humanWon, rankResult.before.tr, {scoreFor:scoreAgainst,scoreAgainst:scoreFor,target:match.target,stats:opponent?averages[opponent.id]:null});
+            opponent._rankTR = botRankResult.after.tr;
+            room.rankOpponentTR = botRankResult.after.tr;
+            opponent._rankSpec = rankBotSpec(botRankResult.after.tr);
+            opponent._rankSpec.name = `🏆${botRankResult.rank}`;
+            opponent._rankSpec.rank = botRankResult.rank;
+            opponent.name = opponent._rankSpec.name;
+            opponent.botPps = opponent._rankSpec.botPps;
+            opponent.targetVs = opponent._rankSpec.targetVs;
+            opponent.targetApm = opponent._rankSpec.targetApm;
+            payload.botRankResult = botRankResult;
+          }
+          room.rankPointTarget = rankForTR(rankResult.after.tr).points;
+          payload.rankResult = rankResult;
+          io.to(roomId).emit('ranked_state', {
+            tr:rankResult.after.tr, rank:rankResult.rank, internalRate:rankResult.after.internalRate,
+            target:room.rankPointTarget, points:match.points,
+            opponent:opponent ? {id:opponent.id,name:opponent.name,rank:opponent._rankSpec&&opponent._rankSpec.rank,tr:opponent._rankTR} : null
+          });
+        }
+        io.to(roomId).emit('game_end', {
+          ...payload, matchEnd: true,
+          winner: matchWinnerId,
+          winnerName: allPlayers(room).find(p => p.id === matchWinnerId)?.name || 'Draw',
+          ranked: qpIsRankedRoom(room), rankResult
+        });
+      } else {
+        io.to(roomId).emit('round_end', { ...payload, nextRoundInMs: 3200 });
+        match.round++;
+      }
+      stopRecording(roomId, { winner: winner ? winner.id : null, scores });
+      room.players.forEach(p => { p.alive=true; p.board=null; });
+      if (qpIsRankedRoom(room)) room.bots.forEach(b => { b.alive=true; b._diedAt=null; });
+      else botsToEntries(room);
+      room.isSolo = false;
+      if (matchWinnerId) {
+        room.pointMatch = null;
+        if (room.spectators) room.spectators = [];
+        if (qpIsRankedRoom(room)) {
+          try { qpStopTicker(room); } catch(e){}
+          try { qpStopRecording(roomId); } catch(e){}
+          room.bots.forEach(b => { try { if (b.stop) b.stop(); } catch(e){} });
+          const members = [...room.players, ...(room.spectators || [])];
+          for (const m of members) {
+            try {
+              const s = io.sockets.sockets.get(m.id);
+              if (s) { s.roomId = null; s.leave(roomId); }
+            } catch(e){}
+          }
+          try { io.socketsLeave(roomId); } catch(e){}
+          delete rooms[roomId];
+          customBotCode.delete(roomId);
+          return;
+        }
+      }
+      broadcastRoomUpdate(room, roomId);
+      return;
+    }
     io.to(roomId).emit('game_end', {
       winner: winner ? winner.id : null,
       winnerName: winner ? winner.name : (room.isSolo ? 'Game Over' : 'Draw'),
@@ -4817,6 +5610,13 @@ io.on('connection', (socket) => {
     saveUserSettings(n, settings);
   });
 
+  socket.on('get_rank_data', ({name}={}, ack) => {
+    const n = String((name && String(name).trim()) || socket.playerName || '').trim();
+    if (!n) { if (typeof ack === 'function') ack(null); return; }
+    const data = loadRankData(n);
+    if (typeof ack === 'function') ack(Object.assign({rank:rankForTR(data.tr).rank, points:rankForTR(data.tr).points},data));
+  });
+
   socket.on('create_room', ({ name, roomId: requestedId }) => {
     if (requestedId) {
       const er = getRoom(requestedId.toUpperCase());
@@ -4836,6 +5636,7 @@ io.on('connection', (socket) => {
     const room=getRoom(roomId);
     room.host=socket.id;
     room.players.push({id:socket.id,name,board:null,score:0,lines:0,level:1,alive:true,combo:0,b2b:false});
+    room._lastHumanAt = Date.now();
     socket.join(roomId); socket.roomId=roomId; socket.playerName=name; lastRoom[name]=roomId;
     if (!onlinePlayers[socket.id]) markOnline(socket, name); else refreshOnlineRoom(socket);
     socket.emit('room_created',{roomId,players:allPlayers(room)});
@@ -4884,6 +5685,7 @@ io.on('connection', (socket) => {
       room.players = room.players.filter(p=>p.name!==name);
     }
     room.players.push({id:socket.id,name,board:null,score:0,lines:0,level:1,alive:true,combo:0,b2b:false});
+    room._lastHumanAt = Date.now();
     socket.join(room._rid); socket.roomId=room._rid; socket.playerName=name; lastRoom[name]=room._rid;
     if (!onlinePlayers[socket.id]) markOnline(socket, name); else refreshOnlineRoom(socket);
     qpEnsureState(room);
@@ -4894,6 +5696,73 @@ io.on('connection', (socket) => {
     room.bots.forEach(b => b.startAutonomous(200));
     socket.emit('room_created',{roomId:room._rid,quickPlayMode:true,players:allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null}))});
     socket.emit('qp_state',{roomId:room._rid,host:room.host,started:!!room.started,players:qpGetRankList(room),roomSettings:room.roomSettings});
+    broadcastRoomUpdate(room,room._rid);
+  });
+
+  socket.on('get_rank_leaderboard', () => {
+    socket.emit('rank_leaderboard', { entries: listRankData() });
+  });
+
+  socket.on('ranked_play', ({name}) => {
+    if (!name) return;
+    const rankData = loadRankData(name);
+    const myRank = rankForTR(rankData.tr);
+    const key = `rank:${name}`;
+    let room = null;
+    const lastRid = lastRoom[key];
+    if (lastRid) {
+      const r = getRoom(lastRid);
+      if (r && qpIsRankedRoom(r)) room = r;
+    }
+    if (room && room.started) return;
+    if (!room) {
+      const rid = Math.random().toString(36).substr(2,6).toUpperCase();
+      createRoom(rid);
+      room = getRoom(rid);
+      room.quickPlayMode = false;
+      room.rankedMode = true;
+      room.host = socket.id;
+      room.roomSettings.soloMode = false;
+      room.roomSettings.recordTraining = false;
+      room.roomSettings.sevenPointMode = true;
+      room.roomSettings.pointTarget = myRank.points;
+      room.rankPointTarget = myRank.points;
+      room.pointMatch = null;
+      lastRoom[key] = rid;
+      lastRoom[name] = rid;
+    }
+    const existingRanked = room.players.find(p=>p.name===name);
+    if (existingRanked) {
+      if (existingRanked.id === room.host) room.host = socket.id;
+      room.players = room.players.filter(p=>p.name!==name);
+    }
+    // ホストの socket が切断済み（切断時に room.players が空になると
+    // host が更新されない）だと start_game が受け付けられないので付け直す
+    if (!room.players.some(p=>p.id===room.host)) room.host = socket.id;
+    room.players.push({id:socket.id,name,board:null,score:0,lines:0,level:1,alive:true,combo:0,b2b:false});
+    room._lastHumanAt = Date.now();
+    socket.join(room._rid); socket.roomId=room._rid; socket.playerName=name;
+    if (!onlinePlayers[socket.id]) markOnline(socket, name); else refreshOnlineRoom(socket);
+    room.rankPointTarget = myRank.points;
+    room.rankPlayerInternalRate = rankData.internalRate;
+    room.roomSettings.sevenPointMode = true;
+    room.roomSettings.pointTarget = myRank.points;
+    room.pointMatch = null;
+    room.bots.forEach(b => { if (b.stop) { try { b.stop(); } catch(e){} } });
+    room.bots = [rankCreateOpponent(room, rankData.tr, rankData.internalRate)];
+    const opponent = room.bots[0];
+    const opponentInfo = rankForTR(opponent._rankTR);
+    room.roomSettings.cc2Attack = 1;
+    room.roomSettings.cc2B2b = 1;
+    room.roomSettings.cc2Combo = 1;
+    room.roomSettings.cc2Tspin = 1;
+    room.rankOpponentTR = opponent._rankTR;
+    socket.emit('room_created',{roomId:room._rid,quickPlayMode:false,rankedMode:true,players:allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null}))});
+    socket.emit('ranked_state', {
+      tr:rankData.tr, rank:myRank.rank, internalRate:rankData.internalRate,
+      target:room.rankPointTarget, points:{[socket.id]:0},
+      opponent:{id:opponent.id,name:opponent.name,rank:opponent._rankSpec.rank,tr:opponent._rankTR,vs:Math.round(opponent.targetVs),pps:Math.round((opponent._rankSpec.rankPps||opponent.botPps)*100)/100}
+    });
     broadcastRoomUpdate(room,room._rid);
   });
 
@@ -4956,6 +5825,7 @@ io.on('connection', (socket) => {
       }
     }
     room.players.push({ id: socket.id, name, board: null, score: 0, lines: 0, level: 1, alive: true, combo: 0, b2b: false });
+    room._lastHumanAt = Date.now();
     socket.join(room._rid);
     socket.roomId = room._rid;
     lastRoom[name] = room._rid;
@@ -4970,15 +5840,14 @@ io.on('connection', (socket) => {
     qpBroadcast(room);
   });
 
-  socket.on('join_room', ({roomId,name}) => {
+  socket.on('join_room', ({roomId,name,mode}) => {
     const room=getRoom(roomId);
     if (!room) { socket.emit('error',{msg:'Room not found'}); return; }
+    const spectatorMode = mode === 'spectator';
     // クイックプレイルームへの再入場/参加
     if (qpIsQuickRoom(room)) {
       if (room.started) {
-        if (!room.spectators) room.spectators=[];
-        room.spectators.push({id:socket.id,name});
-        socket.join(roomId); socket.roomId=roomId; socket.playerName=name; lastRoom[name]=roomId;
+        addSpectator(room, socket, name);
         socket.emit('spectate_joined',{
           roomId, quickPlayMode: true, host: room.host,
           players:allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null,board:p.board,score:p.score,lines:p.lines,level:p.level,alive:p.alive})),
@@ -4988,6 +5857,7 @@ io.on('connection', (socket) => {
       }
       if (room.players.find(p=>p.name===name)) { socket.emit('error',{msg:'Name already in room'}); return; }
       room.players.push({id:socket.id,name,board:null,score:0,lines:0,level:1,alive:true,combo:0,b2b:false});
+      room._lastHumanAt = Date.now();
       socket.join(roomId); socket.roomId=roomId; socket.playerName=name; lastRoom[name]=roomId;
       if (!onlinePlayers[socket.id]) markOnline(socket, name); else refreshOnlineRoom(socket);
       qpEnsureState(room);
@@ -5001,10 +5871,11 @@ io.on('connection', (socket) => {
       return;
     }
     if (room.started) {
-      // 試合中は観戦者として入室
-      if (!room.spectators) room.spectators=[];
-      room.spectators.push({id:socket.id,name});
-      socket.join(roomId); socket.roomId=roomId; socket.playerName=name; lastRoom[name]=roomId;
+      if (!spectatorMode) {
+        socket.emit('error',{code:'in_progress',msg:'試合中です。観戦者として参加してください'});
+        return;
+      }
+      addSpectator(room, socket, name);
       socket.emit('spectate_joined',{
         roomId,
         players:allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null,board:p.board,score:p.score,lines:p.lines,level:p.level,alive:p.alive})),
@@ -5012,6 +5883,14 @@ io.on('connection', (socket) => {
       });
       return;
     }
+    if (spectatorMode) {
+      addSpectator(room, socket, name);
+      socket.emit('room_joined',{roomId,players:allPlayers(room),spectator:true});
+      broadcastRoomUpdate(room,roomId);
+      return;
+    }
+    if (room.players.length >= 3) { socket.emit('error',{code:'room_full',msg:'ルームが満員です'}); return; }
+    if (room.players.find(p=>p.name===name)) { socket.emit('error',{code:'duplicate_name',msg:'Name already in room'}); return; }
     room.players.push({id:socket.id,name,board:null,score:0,lines:0,level:1,alive:true,combo:0,b2b:false});
     socket.join(roomId); socket.roomId=roomId; socket.playerName=name; lastRoom[name]=roomId;
     socket.emit('room_joined',{roomId,players:allPlayers(room)});
@@ -5043,7 +5922,7 @@ io.on('connection', (socket) => {
 
     const lvl=Math.max(1,Math.min(5,parseInt(botLevel)||room.roomSettings.botLevel||3));
     const type = botType === 'allspin' ? 'allspin' : (botType === 'coldclear' ? 'coldclear' : ((botType === 'puyo' || botType === 'puyo_old') ? botType : 'normal'));
-    const pps = Math.max(0.5, Math.min(6, parseFloat(botPps) || (room.roomSettings.botPps) || 2.5));
+    const pps = Math.max(0.5, Math.min(20, parseFloat(botPps) || (room.roomSettings.botPps) || 2.5));
     const cbc=room.customBot||customBotCode.get(socket.roomId);
     const baseName = botFileName || (cbc ? cbc.filename : null) || 'CUSTOM';
     let fullName;
@@ -5127,7 +6006,7 @@ io.on('connection', (socket) => {
     if (ns.lockDelay!==undefined) rs.lockDelay=Math.max(200,Math.min(3000,parseInt(ns.lockDelay)||500));
     if (ns.botLevel!==undefined) rs.botLevel=Math.max(1,Math.min(5,parseInt(ns.botLevel)||3));
     if (ns.botType!==undefined) rs.botType = (ns.botType === 'allspin' || ns.botType === 'coldclear' || ns.botType === 'puyo' || ns.botType === 'puyo_old') ? ns.botType : 'normal';
-    if (ns.botPps!==undefined){ rs.botPps=Math.max(0.5,Math.min(6,parseFloat(ns.botPps)||2.5)); if (room.bots) room.bots.forEach(b=>{ if (b&&b.isBot) b.botPps=rs.botPps; }); }
+    if (ns.botPps!==undefined && !room.rankedMode){ rs.botPps=Math.max(0.5,Math.min(20,parseFloat(ns.botPps)||2.5)); if (room.bots) room.bots.forEach(b=>{ if (b&&b.isBot) b.botPps=rs.botPps; }); }
     if (ns.shogiMode!==undefined) rs.shogiMode=!!ns.shogiMode;
     if (ns.recordTraining!==undefined) rs.recordTraining=!!ns.recordTraining;
     if (ns.soloMode!==undefined) rs.soloMode=!!ns.soloMode;
@@ -5141,13 +6020,19 @@ io.on('connection', (socket) => {
     if (ns.slowMode!==undefined) rs.slowMode=!!ns.slowMode;
     if (ns.season1Mode!==undefined) rs.season1Mode=!!ns.season1Mode;
     if (ns.batchComboMode!==undefined) rs.batchComboMode=!!ns.batchComboMode;
+    if (ns.sevenPointMode!==undefined) rs.sevenPointMode=!!ns.sevenPointMode;
+    if (ns.pointTarget!==undefined) rs.pointTarget=Math.max(1,Math.min(99,parseInt(ns.pointTarget)||7));
     // 攻撃対象モード: 'random'（ランダムな1人へ全火力）/ 'spread'（生存者全員へ均等分散）
     if (ns.targetMode!==undefined) rs.targetMode = (ns.targetMode==='spread') ? 'spread' : 'random';
     // duo系キーはクイックプレイ専用: 通常ルームでは一切反映しない（無視）
     if (qpIsQuickRoom(room)) {
       if (ns.duoOn!==undefined) rs.duoOn=!!ns.duoOn;
       if (ns.duoHard!==undefined) rs.duoHard=!!ns.duoHard;
-      if (ns.companionPps!==undefined) rs.companionPps=Math.max(0.5,Math.min(6,parseFloat(ns.companionPps)||3.0));
+      if (ns.companionPps!==undefined) {
+        rs.companionPps=Math.max(0.5,Math.min(20,parseFloat(ns.companionPps)||3.0));
+        const comp=room.bots && room.bots.find(b=>b&&b._qpCompanion);
+        if (comp) comp.botPps=rs.companionPps;
+      }
       // クイックプレイのスタンバイ中に duo/companionPps が変わったらボット構成を作り直す
       if (!room.started) {
         const changedDuo = ns.duoOn !== undefined || ns.companionPps !== undefined;
@@ -5198,10 +6083,27 @@ io.on('connection', (socket) => {
   });
 
   socket.on('start_game', () => {
+    startRoomMatch(socket);
+  });
+
+  // クイックプレイ: 死亡後は自動で再開しない。ホストが明示的にPLAYを押したときだけ開始する
+  socket.on('qp_start_match', () => {
+    const room = getRoom(socket.roomId);
+    if (!room || !qpIsQuickRoom(room)) return;
+    if (socket.id !== room.host) return;
+    room._qpAwaitingStart = false;
+    startRoomMatch(socket);
+  });
+
+  function startRoomMatch(socket) {
     const room=getRoom(socket.roomId);
     if (!room||socket.id!==room.host) return;
     const rs = room.roomSettings;
     const qpRoom = qpIsQuickRoom(room);
+    // クイックプレイ: 死亡直後の自動開始はブロック（qp_start_match 経由のみ許可）
+    if (qpRoom && room._qpAwaitingStart && !room._qpStartAllowed) return;
+    room._qpStartAllowed = false;
+    room._qpAwaitingStart = false;
     // ソロモード: 1人でも開始可能 (AllSpinモードも同様)
     const minPlayers = qpRoom ? 1 : (rs.slowMode || rs.soloMode || rs.allspinMode || rs.fortyLineMode || rs.cheeseMode || rs.blitzMode || rs.fourWideMode || rs.bombMode || rs.season1Mode) ? 1 : 2;
     if (allPlayers(room).length < minPlayers) {
@@ -5215,8 +6117,30 @@ io.on('connection', (socket) => {
     if (!qpRoom) { rs.duoOn = false; rs.duoHard = false; rs.companionPps = 3.0; }
     room.bagSeed=Math.floor(Math.random()*1000000);
     if (room.mutationMode&&!room.mutationSeed) room.mutationSeed=Math.floor(Math.random()*1000000);
-    room.players.forEach(p=>{p.board=null;p.score=0;p.lines=0;p.level=1;p.alive=true;p.combo=0;p.b2b=false;});
-    room.bots.forEach(b=>{b.alive=true;b._diedAt=null;if(b.stop)b.stop();qpResetBot(b,Math.floor(Math.random()*1000000));b.startAutonomous(200);});
+    room.players.forEach(p=>{p.board=null;p.score=0;p.lines=0;p.level=1;p.alive=true;p.combo=0;p.b2b=false;p.finalPps=undefined;p.finalApm=undefined;p.finalPieceCount=undefined;});
+    if (!qpRoom && rs.sevenPointMode && !room.pointMatch) {
+      room.pointMatch = {
+        round: 1,
+        target: rs.pointTarget || 7,
+        points: {},
+        totalPieces: {},
+        totalAttackSent: {},
+        totalGarbageCleared: {},
+        totalElapsedMs: 0
+      };
+      allPlayers(room).forEach(p => {
+        room.pointMatch.points[p.id] = 0;
+        room.pointMatch.totalPieces[p.id] = 0;
+        room.pointMatch.totalAttackSent[p.id] = 0;
+        room.pointMatch.totalGarbageCleared[p.id] = 0;
+      });
+    }
+    if (qpRoom) room.bots.forEach(b=>{b.alive=true;b._diedAt=null;if(b.stop)b.stop();qpResetBot(b,Math.floor(Math.random()*1000000));b.startAutonomous(200);});
+    if (qpIsRankedRoom(room)) {
+      room.rankResultApplied = false;
+      if (!room.bots.length || !room.bots[0].spawnPiece) room.bots = [rankCreateOpponent(room, room.rankOpponentTR || 0, room.rankPlayerInternalRate || 100)];
+      room.bots.forEach(b=>{b.alive=true;b._diedAt=null;if(b.stop)b.stop();qpResetBot(b,Math.floor(Math.random()*1000000));});
+    }
 
     const humanCount=room.players.length;
     const isSolo = qpRoom || !!(rs.soloMode || rs.cheeseMode) || (humanCount === 1 && room.bots.length === 0 && !rs.season1Mode && !rs.allspinMode && !rs.fortyLineMode && !rs.blitzMode && !rs.fourWideMode);
@@ -5279,12 +6203,43 @@ io.on('connection', (socket) => {
       realBots.forEach(b => { b.cols = wantCols; qpResetBot(b); });
     } else {
       realBots = room.bots.map(entry=>{
+        // 既にインスタンス化済みのボット（rankedモード等）は再利用して再生成しない
+        if (entry && typeof entry.spawnPiece === 'function') {
+          if (entry && typeof entry.stopStatsTimer === 'function') entry.stopStatsTimer();
+          const bag = new Bag(room.bagSeed);
+          entry.bag = bag;
+          entry.nextQueue = [];
+          for (let i = 0; i < 6; i++) entry.nextQueue.push(bag.next());
+          entry.board = Array.from({length:ROWS+HIDDEN},()=>Array(entry.cols||COLS).fill(0));
+          entry.score = 0; entry.lines = 0; entry.lvl = 1;
+          entry.combo = -1; entry.b2b = false; entry.alive = true; entry.ren = 0; entry.locking = false;
+          entry.holdPiece = null; entry.holdUsed = false; entry.garbageQueue = []; entry._lastGarbageHoleCol = -1;
+          entry.pieceCount = 0; entry.lockCount = 0; entry.totalAttackSent = 0; entry.totalGarbageSent = 0;
+          entry.totalGarbageCleared = 0; entry.totalGarbageReceived = 0;
+          entry.startTime = Date.now();
+          entry._lastPlacementAt = Date.now();
+          entry._animSeq = (entry._animSeq || 0) + 1;
+          entry._cc2Gen = (entry._cc2Gen || 0) + 1;
+          if (entry._animTimer) { clearTimeout(entry._animTimer); entry._animTimer = null; }
+          if (typeof entry.resetReplay === 'function') entry.resetReplay();
+          entry.spawnPiece();
+          if (entry.targetVs > 0 && typeof entry.startStatsTimer === 'function') entry.startStatsTimer();
+          return entry;
+        }
+        if (entry && typeof entry.stopStatsTimer === 'function') entry.stopStatsTimer();
         const bag=new Bag(room.bagSeed); // 人間と同じシードで同じミノ順を共有
         let bot;
         if (entry.botType === 'puyo' || entry.botType === 'puyo_old') {
           bot = new PuyoBot(entry.id, entry.name, entry.botLevel, socket.roomId, bag, botCode, entry.botType, entry.botPps || room.roomSettings.botPps || 2.5);
         } else {
           bot = new BotPlayer(entry.id,entry.name,entry.botLevel,socket.roomId,bag,botCode,entry.botType||'normal',entry.botPps||room.roomSettings.botPps||1.5);
+        }
+        if (entry.targetVs) {
+          bot.targetVs = entry.targetVs;
+          bot.targetApm = entry.targetApm;
+          bot._rankSpec = entry._rankSpec;
+          bot._rankTR = entry._rankTR;
+          bot.startStatsTimer();
         }
         return bot;
       });
@@ -5327,7 +6282,11 @@ io.on('connection', (socket) => {
       slowMode:!!(room.roomSettings&&room.roomSettings.slowMode),
       season1Mode:!!(room.roomSettings&&room.roomSettings.season1Mode),
       batchComboMode:!!(room.roomSettings&&room.roomSettings.batchComboMode),
+      sevenPointMode:!!(room.roomSettings&&room.roomSettings.sevenPointMode),
+      pointMatch:(!qpRoom&&room.pointMatch)?room.pointMatch:null,
       quickPlayMode:qpRoom,
+      rankedMode:qpIsRankedRoom(room),
+      rankPointMatch:qpIsRankedRoom(room) ? room.pointMatch : null,
       boardRows:(rs.slowMode&&rs.fourWideMode)?26:(room.roomSettings?room.roomSettings.boardRows:20),
       playerModes:room.playerModes||{},
       playerMods:room.playerMods||{}
@@ -5336,6 +6295,7 @@ io.on('connection', (socket) => {
     if (qpRoom) {
       qpStartRecording(socket.roomId);
       qpResetClimb(room);
+      // 既に100m以上の状態（スタンバイで登ったプールbot等）はLEADERボーナスの対象外
       qpBroadcast(room);
     }
 
@@ -5352,11 +6312,12 @@ io.on('connection', (socket) => {
       // ソロモード: ゲーム終了条件はそのプレイヤーが死んだとき
       addChatSys(socket.roomId, qpRoom ? '🎮 QUICK PLAY — climb start!' : '🎮 Solo mode — good luck!');
     } else if (!doShogi) {
-      realBots.forEach(b => b.startAutonomous(3700));
+      const rankedStart = qpIsRankedRoom(room);
+      realBots.forEach(b => b.startAutonomous(GAME_COUNTDOWN_MS, rankedStart));
     } else {
       addChatSys(socket.roomId,'♟ SHOGI MODE: BOT waits for your move!');
     }
-  });
+  }
 
   socket.on('shogi_human_placed', () => {
     const room=getRoom(socket.roomId); if (!room||!room.started||!room.shogiMode) return;
@@ -5398,14 +6359,19 @@ io.on('connection', (socket) => {
     socket.to(socket.roomId).emit('opponent_piece_update',{id:socket.id,currentPiece});
   });
 
-  socket.on('board_update', ({board,score,lines,level,currentPiece,nextPieces,holdPiece,pps,apm,vs,garbageQueue}) => {
+  socket.on('stats_update', ({pps,apm,vs}) => {
+    const room=getRoom(socket.roomId); if(!room)return;
+    socket.to(socket.roomId).emit('opponent_stats_update',{id:socket.id,pps:pps||0,apm:apm||0,vs:vs||0});
+  });
+
+  socket.on('board_update', ({board,score,lines,level,currentPiece,nextPieces,holdPiece,pps,apm,vs,garbageQueue,b2bCount}) => {
     const room=getRoom(socket.roomId); if (!room) return;
     const player=room.players.find(p=>p.id===socket.id); if (!player) return;
     player.board=board; player.score=score; player.lines=lines; player.level=level;
     player.currentPiece=currentPiece; player.nextPieces=nextPieces; player.holdPiece=holdPiece;
-    player.pps=pps; player.apm=apm; player.vs=vs; player.garbageQueue=garbageQueue;
+    player.pps=pps; player.apm=apm; player.vs=vs; player.garbageQueue=garbageQueue; player.b2bCount=b2bCount||0;
     const garbageLines=garbageQueue?garbageQueue.reduce((s,g)=>s+g.lines,0):0;
-    socket.to(socket.roomId).emit('opponent_update',{id:socket.id,board,score,lines,level,currentPiece,nextPieces,holdPiece,garbageLines,pps,apm,vs,garbageQueue});
+    socket.to(socket.roomId).emit('opponent_update',{id:socket.id,board,score,lines,level,currentPiece,nextPieces,holdPiece,garbageLines,pps,apm,vs,garbageQueue,b2bCount:player.b2bCount,qpPermanentRows:qpPermanentRowCount(board)});
   });
 
   // ── Training data: piece placement event ──────────────────────
@@ -5539,10 +6505,12 @@ io.on('connection', (socket) => {
     if (qpIsQuickRoom(room)) {
       const total = attack||0;
       const expert = !!(room.roomSettings && room.roomSettings.expertMode);
+      const self = room.players.find(p => p.id === socket.id) || socket;
+      const drop = qpDropActive(room, self);
       const cancelled = Math.max(0, cancelledByGarbage||0);
       // m上昇は送信した攻撃(total)のみ。相殺分は m に寄与しない（全モード共通）。
-      // XPは非エキスパートのみ相殺分も寄与（エキスパートは相殺分をXP/climb speedに反映しない）。
-      const xpLines = total + (expert ? 0 : cancelled);
+      // XPは非エキスパート・非dropのみ相殺分も寄与（エキスパート/dropは相殺分をXP/climb speedに反映しない）。
+      const xpLines = total + ((expert || drop) ? 0 : cancelled);
       if (total > 0 || xpLines > 0) {
         // B2B解除分（もし将来使われる場合）もmに加算
         qpGainLines(room, socket.id, total, xpLines);
@@ -5553,6 +6521,8 @@ io.on('connection', (socket) => {
           qpSendLines(room, socket.id, target, total, clearRows, lockX, lockY);
         }
       }
+      // hard duo: 相殺に使われた分も半分（切り上げ）を相方へ送る
+      if (cancelled > 0) qpSendDuoFriendlyFire(room, socket.id, cancelled, lockX, lockY);
       if (clearRows && clearRows.length > 0) {
       }
       qpBroadcast(room);
@@ -5674,7 +6644,7 @@ io.on('connection', (socket) => {
     // クイックプレイルーム（マッチング部屋）は対象外。
     const list=Object.entries(rooms)
       .filter(([,r])=>!qpIsQuickRoom(r))
-      .map(([id,r])=>({id,players:allPlayers(r).map(p=>p.name),count:allPlayers(r).length,started:!!r.started}));
+      .map(([id,r])=>({id,players:allPlayers(r).map(p=>p.name),count:allPlayers(r).length,spectators:(r.spectators||[]).length,started:!!r.started}));
     socket.emit('rooms_list',list);
   });
 
@@ -5794,7 +6764,7 @@ io.on('connection', (socket) => {
     }
     socket.join(rid); socket.roomId=rid; socket.playerName=name; lastRoom[name]=rid;
     socket.emit('rejoin_result',{
-      success:true,roomId:rid,
+      success:true,roomId:rid,rankedMode:qpIsRankedRoom(room),
       players:allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null})),
       host:room.host,
       mutationMode:room.mutationMode,mutationSeed:room.mutationSeed,
@@ -5852,6 +6822,10 @@ io.on('connection', (socket) => {
         player.totalAttackSent=(player.totalAttackSent||0)+(stats.totalAttackSent||0);
         player.totalGarbageSent=(player.totalGarbageSent||0)+(stats.totalGarbageSent||0);
         player.totalGarbageReceived=(player.totalGarbageReceived||0)+(stats.totalGarbageReceived||0);
+        const roundSec=Math.max(0.001,(stats.elapsedMs||0)/1000);
+        player.finalPieceCount=stats.pieceCount||0;
+        player.finalPps=player.finalPieceCount/roundSec;
+        player.finalApm=(stats.totalAttackSent||0)/roundSec*60;
       }
     }
     io.to(socket.roomId).emit('player_dead',{id:socket.id,name:player?player.name:''});
@@ -5875,7 +6849,7 @@ io.on('connection', (socket) => {
           qpAddXpAndLevel(room, killer.id, 5);
           const r=qpEnsureState(room);
           const kst = r.useGauge ? qpUseGauge(room, killer) : r.players[killer.id];
-          if (kst && !qpHardDuoFrozen(room)) kst.m += 5;
+          if (kst && !qpHardDuoFrozenFor(room, killer)) kst.m += 5;
         }
         // メッセージ流す
         io.to(socket.roomId).emit('systemMessage',{msg:`${name}を倒した（5ライン送った判定）`,type:'kill'});
@@ -5895,6 +6869,7 @@ io.on('connection', (socket) => {
   socket.on('leave_room', () => {
     const room=getRoom(socket.roomId); if (!room) return;
     if (room.playerModes) delete room.playerModes[socket.id];
+    penalizeRankedLeave(room, room.players.find(p=>p.id===socket.id));
     qpClearHumanPartner(room, socket.id);
     room.players=room.players.filter(p=>p.id!==socket.id);
     socket.leave(socket.roomId);
@@ -5912,12 +6887,33 @@ io.on('connection', (socket) => {
     socket.roomId=null;
   });
 
+  socket.on('become_spectator', () => {
+    const room=getRoom(socket.roomId); if (!room) return;
+    const p=room.players.find(p=>p.id===socket.id); if (!p) return;
+    const name=p.name||socket.playerName||'';
+    penalizeRankedLeave(room,p);
+    qpClearHumanPartner(room,socket.id);
+    if(room.playerModes)delete room.playerModes[socket.id];
+    room.players=room.players.filter(x=>x.id!==socket.id);
+    if(room.host===socket.id&&room.players.length>0)room.host=room.players[0].id;
+    addSpectator(room,socket,name);
+    io.to(socket.roomId).emit('player_left',{id:socket.id});
+    const specPlayers=allPlayers(room).map(p=>({id:p.id,name:p.name,isBot:!!p.isBot,botLevel:p.botLevel||null,botType:p.botType||null,board:p.board,score:p.score,lines:p.lines,level:p.level,alive:p.alive}));
+    if(room.started){
+      socket.emit('spectate_joined',{roomId:room._rid,players:specPlayers,host:room.host,quickPlayMode:qpIsQuickRoom(room)});
+    }else{
+      socket.emit('room_joined',{roomId:room._rid,players:specPlayers,quickPlayMode:qpIsQuickRoom(room),spectator:true});
+    }
+    broadcastRoomUpdate(room,room._rid);
+  });
+
   socket.on('disconnect', () => {
     if (socket.playerName && onlinePlayers[socket.id]) {
       delete onlinePlayers[socket.id];
       broadcastOnlinePlayers();
     }
     const room=getRoom(socket.roomId); if (!room) return;
+    penalizeRankedLeave(room, room.players.find(p=>p.id===socket.id));
     qpClearHumanPartner(room, socket.id);
     room.players=room.players.filter(p=>p.id!==socket.id);
     if (room.spectators) room.spectators=room.spectators.filter(s=>s.id!==socket.id);
@@ -5961,13 +6957,51 @@ server.listen(PORT,()=>{
   bindPuyoBot({ io, rooms, puyoSendAttack, checkGameEnd });
 });
 
-// Empty room cleanup (rooms with no players for 10 minutes)
+// 放置ルーム/bot の掃除
+// - 人間がいなくなったルーム（bot だけ残った通常ルーム等）は bot を停止して削除する。
+//   bot は居眠りでも探索（CC2 は WASM スレッド）を掴むため、放置は CPU を浪費する。
+// - 人間が居るが matchmaking も開始もされないまま放置されたルームも一定時間で破棄する。
+function killRoomBots(room) {
+  if (!room) return 0;
+  let n = 0;
+  try { if (qpIsQuickRoom(room)) { qpStopTicker(room); qpStopRecording(room._rid); } } catch (e) {}
+  for (const b of (room.bots || [])) {
+    try { if (b.stop) b.stop(); } catch (e) {}
+    n++;
+  }
+  try { room.bots = []; } catch (e) {}
+  return n;
+}
+
+function destroyRoom(room, reason) {
+  if (!room) return;
+  const rid = room._rid || room.roomId;
+  const killed = killRoomBots(room);
+  try { delete rooms[rid]; } catch (e) {}
+  try { customBotCode.delete(rid); } catch (e) {}
+  try {
+    for (const [k, v] of Object.entries(lastRoom || {})) if (v === rid) delete lastRoom[k];
+  } catch (e) {}
+  console.log(`[cleanup] room ${rid} deleted (${reason}, bots killed: ${killed})`);
+}
+
+const ROOM_IDLE_MS = 10 * 60 * 1000;   // 人間が居るが何も動かないルームの寿命
+const CLEANUP_INTERVAL_MS = 30 * 1000;
 setInterval(() => {
   const now = Date.now();
   for (const [rid, room] of Object.entries(rooms)) {
-    if (allPlayers(room).length === 0) {
-      delete rooms[rid];
-      console.log(`[cleanup] Empty room ${rid} deleted`);
+    const humans = (room.players || []).filter(p => p && !p.isBot);
+    if (humans.length === 0) {
+      // 人間不在 = bot だけ残った放置ルーム。bot を kill してルームごと削除。
+      destroyRoom(room, 'no human');
+      continue;
+    }
+    // 人間が居るが idle（開始もなく操作もない）なら bot を止めて破棄する
+    // QP の待機室（人間が bots の登 Clim を見ている場所）は残す。
+    const last = room._lastHumanAt || room.startTime || room.createdAt || 0;
+    if (!room.started && !qpIsQuickRoom(room) && (room.bots || []).length && last && now - last > ROOM_IDLE_MS) {
+      destroyRoom(room, 'idle');
+      continue;
     }
   }
-}, 60000);
+}, CLEANUP_INTERVAL_MS);

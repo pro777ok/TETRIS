@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>TETRIX ONLINE</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Oswald:wght@200..700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pixi.js/7.3.2/pixi.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.6.1/socket.io.min.js"></script>
 <style>
@@ -229,6 +231,19 @@
   .room-item-id { font-family: 'Orbitron', sans-serif; color: var(--neon-yellow); font-size: 0.95rem; letter-spacing: 0.15em; }
   .room-item-players { color: rgba(255,255,255,0.5); font-size: 0.8rem; }
   .room-item-join { color: var(--neon-cyan); font-size: 0.8rem; }
+  .room-item-play, .room-item-spectate {
+    background: rgba(0,245,255,0.12);
+    border: 1px solid rgba(0,245,255,0.4);
+    color: var(--neon-cyan);
+    font-size: 0.72rem;
+    padding: 3px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .room-item-spectate { background: rgba(255,190,11,0.12); border-color: rgba(255,190,11,0.4); color: #ffbe0b; }
+  .room-item-play:hover { background: rgba(0,245,255,0.3); }
+  .room-item-spectate:hover { background: rgba(255,190,11,0.3); }
   .room-item-delete {
     background: rgba(255,0,80,0.12);
     border: 1px solid rgba(255,0,80,0.4);
@@ -460,6 +475,44 @@
   .result-winner { font-size: 1.5rem; color: var(--neon-yellow); margin: 1rem 0; }
   .result-scores { text-align: left; margin: 1.5rem 0; }
   .result-score-row { display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid rgba(255,255,255,0.1); }
+  #round-curtain-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 3100;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  #round-curtain-overlay.open { display: flex; }
+  .curtain-half {
+    width: 50%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-family: 'Orbitron', sans-serif;
+  }
+  .curtain-left { background: rgba(0,245,255,0.18); transform: translateX(-100%); animation: curtainLeftIn 0.45s ease-out forwards; }
+  .curtain-right { background: rgba(255,0,110,0.18); transform: translateX(100%); animation: curtainRightIn 0.45s ease-out forwards; }
+  @keyframes curtainLeftIn { to { transform: translateX(0); } }
+  @keyframes curtainRightIn { to { transform: translateX(0); } }
+  .curtain-name { font-size: 1.2rem; opacity: 0.85; }
+  .curtain-points { font-size: 4rem; font-weight: 900; text-shadow: 0 0 24px currentColor; }
+  .curtain-center {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+    text-align: center; font-family: 'Orbitron', sans-serif; white-space: nowrap;
+  }
+  .curtain-round-label { font-size: 0.9rem; color: rgba(255,255,255,0.6); }
+  .curtain-winner-label { font-size: 1.4rem; color: var(--neon-yellow); margin-top: 0.4rem; }
+  .curtain-left.curtain-win { animation: curtainLeftIn 0.45s ease-out forwards, curtainWinPulse 0.5s ease-in-out 0.45s 3 alternate; }
+  .curtain-right.curtain-win { animation: curtainRightIn 0.45s ease-out forwards, curtainWinPulse 0.5s ease-in-out 0.45s 3 alternate; }
+  @keyframes curtainWinPulse {
+    from { filter: brightness(1); }
+    to { filter: brightness(1.8); }
+  }
+  #round-curtain-overlay.closing .curtain-left { animation: curtainLeftOut 0.45s ease-in forwards !important; }
+  #round-curtain-overlay.closing .curtain-right { animation: curtainRightOut 0.45s ease-in forwards !important; }
+  #round-curtain-overlay.closing .curtain-center { animation: curtainCenterOut 0.3s ease-in forwards; }
+  @keyframes curtainLeftOut { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+  @keyframes curtainRightOut { from { transform: translateX(0); } to { transform: translateX(100%); } }
+  @keyframes curtainCenterOut { to { opacity: 0; } }
 
   /* NAME PROMPT MODAL */
   #name-modal {
@@ -1338,13 +1391,19 @@
     user-select: none;
     min-width: 240px;
   }
-  #qp-hud .qp-hud-m {
-    font-family: 'Orbitron', sans-serif;
-    font-size: 1.9rem;
+  #qp-hud #qp-hud-m {
+    font-family: 'Bebas Neue', sans-serif;
+    font-size: 1.52rem;
     font-weight: 900;
     line-height: 1;
     font-variant-numeric: tabular-nums;
     text-shadow: 0 0 14px rgba(0,245,255,0.4);
+  }
+  #qp-hud #qp-hud-m .qp-hud-m-dec {
+    font-family: 'Oswald', sans-serif;
+    font-size: 70%;
+    font-weight: 300;
+    letter-spacing: 0;
   }
   /* drop mode: 縦速度ゲージ（正=上昇優勢で背景は下向き/負=降下優勢で上向き。0m に落ちると最速なので赤。バーは次の加速までの進捗） */
   #qp-hud-accel {
@@ -1391,6 +1450,12 @@
     color: rgba(255,46,99,0.85);
   }
   #qp-hud-penalty-val { font-variant-numeric: tabular-nums; color: #ff2e63; }
+  @keyframes qpMissionFlash {
+    0% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
+    35% { background: rgba(255,46,99,0.55); color: #fff; text-shadow: 0 0 12px #ff2e63, 0 0 22px #fff; }
+    100% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
+  }
+  .qp-mission-flash { animation: qpMissionFlash 320ms ease-out; border-radius: 4px; }
   #qp-hud-mission {
     margin-top: 0.2rem;
     font-family: 'Share Tech Mono', monospace;
@@ -1402,18 +1467,77 @@
     text-overflow: ellipsis;
   }
   #qp-hud-hardduo-event {
-    margin-top: 0.2rem;
-    font-family: 'Orbitron', 'Share Tech Mono', monospace;
-    font-size: 0.65rem;
-    color: #ff4400;
-    text-shadow: 0 0 8px #ff4400;
-    white-space: nowrap;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    animation: hardduo-pulse 1s ease-in-out infinite;
+    box-sizing: border-box;
+    z-index: 100;
+    margin: 0;
+    padding: 0.5rem 0.7rem;
+    background: rgba(4, 7, 18, 0.62);
+    border: 1px solid rgba(255, 68, 0, 0.8);
+    border-radius: 8px;
+    box-shadow: 0 0 22px rgba(255, 68, 0, 0.35), inset 0 0 18px rgba(255, 68, 0, 0.08);
+    font-family: 'Noto Sans JP', 'Share Tech Mono', monospace;
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: #fff;
+    text-align: center;
+    text-shadow: 0 0 8px rgba(0, 0, 0, 0.9);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    pointer-events: none;
   }
-  @keyframes hardduo-pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+  #qp-hud-hardduo-event .qp-hd-title {
+    color: #ff9a6b;
+    font-weight: 900;
+    font-size: 0.86rem;
+    letter-spacing: 0.03em;
+  }
+  #qp-hud-hardduo-event .qp-hd-desc { margin-top: 0.15rem; color: rgba(255,255,255,0.92); }
+  .qp-mission-chain-overlay {
+    position: absolute;
+    z-index: 95;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-evenly;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.5rem 0.35rem;
+    border-radius: 8px;
+    background: linear-gradient(180deg, rgba(8,10,24,0.78), rgba(30,4,16,0.68));
+    border: 1px solid rgba(255,46,99,0.55);
+    box-shadow: 0 0 26px rgba(255,46,99,0.28), inset 0 0 18px rgba(255,46,99,0.12);
+    pointer-events: none;
+    font-family: 'Noto Sans JP', 'Share Tech Mono', monospace;
+    text-align: center;
+    overflow: hidden;
+  }
+  .qp-mission-chain-overlay .qp-chain-line {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    width: 100%;
+    color: #ffe4f0;
+    font-weight: 800;
+    text-shadow: 0 0 8px rgba(0,0,0,0.95);
+    line-height: 1.25;
+  }
+  .qp-mission-chain-overlay .qp-chain-icon {
+    flex: 0 0 auto;
+    display: inline-block;
+    color: #ff2e63;
+    font-size: 1.1em;
+    filter: drop-shadow(0 0 6px rgba(255,46,99,0.65));
+  }
+  .qp-mission-chain-overlay .qp-chain-icon.broken {
+    color: #7a1024;
+    animation: qp-chain-break 620ms ease-out forwards;
+  }
+  @keyframes qp-chain-break {
+    0% { transform: rotate(0) scale(1); opacity: 1; }
+    35% { transform: rotate(-22deg) scale(1.35); opacity: 1; }
+    100% { transform: rotate(56deg) translateY(18px) scale(0.55); opacity: 0; }
+  }
   #qp-hud-row2 {
     display: flex;
     align-items: center;
@@ -1469,14 +1593,22 @@
     font-size: 1.1rem;
     font-weight: 900;
     color: #fff;
-    margin-top: -0.15rem;
     text-shadow: 0 0 12px rgba(0,245,255,0.7);
-    animation: qpGainFloat 1.1s ease-out forwards;
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 70;
+    animation: qpGainSuck 1s cubic-bezier(.55,0,1,1) forwards;
   }
-  @keyframes qpGainFloat {
-    0%   { opacity: 0; transform: translateY(0); }
-    15%  { opacity: 1; }
-    100% { opacity: 0; transform: translateY(-26px); }
+  @keyframes qpGainSuck {
+    0%   { opacity: 1; transform: translate(-50%,-170%) scale(1); }
+    50%  { opacity: 1; transform: translate(-50%,-170%) scale(1); }
+    100% { opacity: 0; transform: translate(-50%,-50%) scale(0.22); }
+  }
+  .qp-gain-pop-duo { animation: qpGainDuoSuck 1s cubic-bezier(.55,0,1,1) forwards; }
+  @keyframes qpGainDuoSuck {
+    0%   { opacity: 1; transform: translate(-50%,0) scale(1); }
+    50%  { opacity: 1; transform: translate(-50%,0) scale(1); }
+    100% { opacity: 0; transform: translate(calc(-50% + var(--gx100)),var(--gy100)) scale(0.22); }
   }
   .qp-bonus-pop {
     font-family: 'Orbitron', sans-serif;
@@ -1540,6 +1672,120 @@
   #qp-rank-list .qp-rm { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 700; }
   #qp-rank-list .qp-rlvl { min-width: 34px; text-align: right; font-size: 0.6rem; }
   #qp-rank-list .qp-rmission { min-width: 22px; text-align: center; color: #ff9ace; font-size: 0.58rem; }
+
+  /* RANKED (1v1) */
+  #ranked {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 20%, rgba(255,190,11,0.12), rgba(5,4,12,0.98) 55%);
+    font-family: 'Orbitron', sans-serif;
+    color: #fff;
+    z-index: 120;
+    pointer-events: auto;
+  }
+  #ranked button { pointer-events: auto; }
+  #ranked-shell {
+    width: min(760px, 92vw);
+    padding: 1.5rem;
+    border: 2px solid rgba(255,190,11,0.35);
+    border-radius: 16px;
+    background: linear-gradient(160deg, rgba(10,12,24,0.96), rgba(24,0,28,0.96));
+    box-shadow: 0 0 60px rgba(255,190,11,0.12);
+  }
+  #ranked-topbar { display:flex; align-items:center; justify-content:space-between; margin-bottom:1.4rem; }
+  #ranked-title { font-size:1.4rem; letter-spacing:0.2em; color:#ffbe0b; }
+  #ranked-cards { display:flex; align-items:stretch; justify-content:center; gap:1rem; }
+  .ranked-card {
+    flex:1; min-width:0; padding:1.2rem; border-radius:12px; text-align:center;
+    border:1px solid rgba(0,245,255,0.25); background:rgba(0,245,255,0.06);
+  }
+  .ranked-card.opponent { border-color:rgba(255,0,110,0.3); background:rgba(255,0,110,0.06); }
+  .ranked-card-label { font-size:0.62rem; letter-spacing:0.2em; color:rgba(255,255,255,0.45); }
+  .ranked-card-rank { font-family:'Bebas Neue',sans-serif; font-size:2.6rem; line-height:1; margin:0.5rem 0; color:#00f5ff; }
+  .ranked-card.opponent .ranked-card-rank { color:#ff2e63; }
+  .ranked-card-tr { font-size:0.85rem; color:rgba(255,255,255,0.8); }
+  .ranked-card-points { font-size:1rem; color:#ffbe0b; margin-top:0.5rem; }
+  #ranked-vs { align-self:center; font-family:'Bebas Neue',sans-serif; font-size:2rem; color:rgba(255,255,255,0.35); }
+  #ranked-status { min-height:2.4rem; margin:1.2rem 0 0.6rem; text-align:center; font-size:0.78rem; color:rgba(255,255,255,0.65); }
+  #ranked-room-id { font-family:'Share Tech Mono',monospace; color:rgba(255,255,255,0.4); }
+  #ranked-rules { font-size:0.62rem; line-height:1.5; color:rgba(255,255,255,0.4); text-align:center; }
+  #ranked-footer { display:flex; gap:0.7rem; justify-content:center; margin-top:1rem; }
+  #ranked-hud {
+    position:absolute; top:72px; left:50%; transform:translateX(-50%); z-index:25;
+    display:none; align-items:center; gap:0.8rem; padding:0.35rem 0.9rem;
+    border:1px solid rgba(255,190,11,0.45); border-radius:999px;
+    background:rgba(5,5,12,0.72); font-family:'Orbitron',sans-serif; font-size:0.72rem;
+    white-space:nowrap; pointer-events:none;
+  }
+  #ranked-hud-rank { color:#ffbe0b; font-family:'Bebas Neue',sans-serif; font-size:1.1rem; }
+  #ranked-hud-points { color:#00f5ff; }
+  #ranked-hud-self-stats { color:#00f5ff; font-family:'Share Tech Mono',monospace; }
+  #ranked-hud-opponent-stats { color:#ff2e63; font-family:'Share Tech Mono',monospace; }
+  @keyframes rankVictoryIn {
+    0% { opacity:0; transform:scale(0.3) rotate(-12deg); filter:blur(14px); }
+    55% { opacity:1; transform:scale(1.25) rotate(3deg); filter:blur(0); }
+    100% { opacity:1; transform:scale(1) rotate(0); }
+  }
+  @keyframes rankDefeatIn {
+    0% { opacity:0; transform:scale(0.35) translateY(-30px); filter:blur(12px); }
+    60% { opacity:1; transform:scale(1.16) translateY(6px); filter:blur(0); }
+    100% { opacity:1; transform:scale(1) translateY(0); }
+  }
+  @keyframes rankGlowPulse {
+    from { text-shadow:0 0 18px currentColor,0 0 36px currentColor; }
+    to { text-shadow:0 0 34px currentColor,0 0 70px currentColor,0 0 110px currentColor; }
+  }
+  @keyframes rankTrReveal {
+    0% { opacity:0; transform:translateY(24px) scale(0.85); }
+    100% { opacity:1; transform:translateY(0) scale(1); }
+  }
+  #rank-result-overlay .rank-result-title { opacity:0; font-size:4.2rem; font-weight:900; letter-spacing:0.18em; line-height:1; }
+  #rank-result-overlay .rank-result-title.victory { color:#ffd700; animation:rankVictoryIn 0.9s cubic-bezier(.2,1.6,.3,1) forwards,rankGlowPulse 1.2s ease-in-out 0.9s infinite alternate; }
+  #rank-result-overlay .rank-result-title.defeat { color:#4da3ff; animation:rankDefeatIn 0.9s cubic-bezier(.2,1.6,.3,1) forwards,rankGlowPulse 1.2s ease-in-out 0.9s infinite alternate; }
+  #rank-result-overlay .rank-result-tr { opacity:0; font-size:1.6rem; margin-top:1rem; font-variant-numeric:tabular-nums; }
+  #rank-result-overlay .rank-result-tr.show { animation:rankTrReveal 0.6s ease-out forwards; }
+  #rank-leaderboard-overlay {
+    position:fixed; inset:0; z-index:230; display:none; align-items:center; justify-content:center;
+    padding:1rem; background:rgba(4,4,12,0.88); backdrop-filter:blur(8px);
+    font-family:'Orbitron',sans-serif; color:#fff;
+  }
+  #rank-leaderboard-overlay.open { display:flex; }
+  .rank-lb-panel {
+    width:min(980px,96vw); max-height:88vh; display:flex; flex-direction:column;
+    border:2px solid rgba(255,190,11,0.45); border-radius:16px;
+    background:linear-gradient(160deg,rgba(10,12,24,0.98),rgba(24,0,28,0.98));
+    box-shadow:0 0 70px rgba(255,190,11,0.18); overflow:hidden;
+  }
+  .rank-lb-head { display:flex; align-items:center; justify-content:space-between; padding:1rem 1.2rem; border-bottom:1px solid rgba(255,255,255,0.1); }
+  .rank-lb-head h3 { margin:0; color:#ffbe0b; letter-spacing:0.18em; font-size:1rem; }
+  .rank-lb-close { background:transparent; border:1px solid rgba(255,255,255,0.2); color:#fff; border-radius:8px; padding:0.35rem 0.7rem; cursor:pointer; }
+  .rank-lb-body { display:flex; min-height:0; flex:1; }
+  .rank-lb-list { flex:1.3; overflow:auto; padding:0.5rem; min-height:240px; }
+  .rank-lb-row {
+    width:100%; display:grid; grid-template-columns:36px minmax(0,1fr) 64px 74px 88px; gap:0.5rem; align-items:center;
+    padding:0.65rem 0.7rem; background:transparent; border:0; border-bottom:1px solid rgba(255,255,255,0.06);
+    color:#fff; text-align:left; cursor:pointer; font-family:'Share Tech Mono',monospace;
+  }
+  .rank-lb-row:hover, .rank-lb-row.selected { background:rgba(255,190,11,0.1); }
+  .rank-lb-pos { color:rgba(255,255,255,0.4); }
+  .rank-lb-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:'Orbitron',sans-serif; font-size:0.78rem; }
+  .rank-lb-rank { color:#00f5ff; font-family:'Bebas Neue',sans-serif; font-size:1.2rem; }
+  .rank-lb-tr { color:#ffbe0b; text-align:right; }
+  .rank-lb-avg { color:rgba(255,255,255,0.55); text-align:right; font-size:0.68rem; }
+  .rank-lb-detail { flex:1; border-left:1px solid rgba(255,255,255,0.1); padding:1.1rem; overflow:auto; min-width:230px; }
+  .rank-lb-detail-name { font-size:1rem; overflow-wrap:anywhere; }
+  .rank-lb-detail-rank { font-family:'Bebas Neue',sans-serif; font-size:3.4rem; line-height:1; color:#00f5ff; margin:0.4rem 0; }
+  .rank-lb-detail-tr { color:#ffbe0b; margin-bottom:0.8rem; }
+  .rank-lb-stat { display:flex; justify-content:space-between; gap:1rem; padding:0.45rem 0; border-bottom:1px solid rgba(255,255,255,0.07); font-family:'Share Tech Mono',monospace; font-size:0.78rem; }
+  .rank-lb-stat span:first-child { color:rgba(255,255,255,0.45); }
+  .rank-lb-empty { padding:1rem; color:rgba(255,255,255,0.45); font-size:0.78rem; }
+  @media (max-width:680px) {
+    .rank-lb-body { flex-direction:column; }
+    .rank-lb-detail { border-left:0; border-top:1px solid rgba(255,255,255,0.1); min-width:0; }
+    .rank-lb-row { grid-template-columns:28px minmax(0,1fr) 52px 62px; }
+    .rank-lb-avg { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -1590,6 +1836,10 @@
     <div class="game-lobby-card" style="padding:1.2rem 2.5rem;border-color:rgba(255,0,110,0.35);box-shadow:none">
       <button class="btn btn-primary" id="gl-quickplay-btn" style="width:100%;margin:0;background:linear-gradient(135deg,rgba(0,245,255,0.18),rgba(255,0,110,0.18));border-color:rgba(255,0,110,0.55);color:#fff;font-size:0.95rem;letter-spacing:0.12em" onclick="openQuickPlay()">🏔 QUICK PLAY</button>
       <div style="font-size:0.62rem;color:rgba(255,255,255,0.4);text-align:center;margin-top:0.4rem;letter-spacing:0.08em">最新の頂きに挑戦 — ボットと同時クライム</div>
+      <button class="btn btn-primary" id="gl-ranked-btn" style="width:100%;margin:0.6rem 0 0;background:linear-gradient(135deg,rgba(255,190,11,0.2),rgba(230,0,255,0.18));border-color:rgba(255,190,11,0.6);color:#fff;font-size:0.95rem;letter-spacing:0.12em" onclick="openRankedPlay()">🏆 RANKED</button>
+      <div id="lobby-rank-chip" style="font-size:0.68rem;color:#ffbe0b;text-align:center;margin-top:0.35rem;letter-spacing:0.08em">RANK C · 2000 TR</div>
+      <button class="btn btn-secondary" style="width:100%;margin:0.5rem 0 0;font-size:0.78rem" onclick="openRankLeaderboard()">🏅 RANKING</button>
+      <div style="font-size:0.55rem;color:rgba(255,255,255,0.32);text-align:center;margin-top:0.2rem;letter-spacing:0.04em">APM=攻撃/分 · PPS=ピース/秒 · VS=[(送信+ゴミ消去)/配置]×PPS×100</div>
     </div>
     <div class="game-lobby-card" style="padding:1.5rem 2.5rem">
       <h2>▸ CREATE NEW ROOM</h2>
@@ -1600,6 +1850,7 @@
       <div style="margin-top:0.8rem;display:flex;gap:0.6rem;align-items:center">
         <input type="text" id="gl-join-id-input" placeholder="Room ID to join" maxlength="6" style="flex:1;background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.2);border-radius:6px;padding:0.6rem 0.8rem;color:var(--neon-cyan);font-family:'Share Tech Mono',monospace;font-size:0.9rem;outline:none;text-transform:uppercase">
         <button class="btn btn-secondary" style="width:auto;padding:0.6rem 1.2rem;margin:0" onclick="glJoinRoom()">JOIN</button>
+        <button class="btn btn-secondary" style="width:auto;padding:0.6rem 1.2rem;margin:0" onclick="glSpectateRoom()">👁 SPECTATE</button>
       </div>
       <div class="error-msg" id="gl-error"></div>
     </div>
@@ -1622,6 +1873,7 @@
     <div id="qp-topbar">
       <div class="qp-title">🏔 QUICK PLAY</div>
       <div class="qp-room">ROOM <span id="qp-room-id">------</span></div>
+      <button class="qp-back-btn" id="qp-spectate-btn" onclick="becomeSpectator()">👁 SPECTATE</button>
       <button class="qp-back-btn" onclick="qpLeave()">← LEAVE</button>
     </div>
     <div id="qp-layout" class="showing-both">
@@ -1660,6 +1912,7 @@
           <label><input type="checkbox" data-mod="warlock" onchange="setPlayerModToggle('warlock',this.checked)"> ウォーロック</label>
           <label><input type="checkbox" data-mod="laststand" onchange="setPlayerModToggle('laststand',this.checked)"> ラストスタンド</label>
           <label><input type="checkbox" data-mod="badhole" onchange="setPlayerModToggle('badhole',this.checked)"> バッドホール</label>
+          <label><input type="checkbox" data-mod="backfire" onchange="setPlayerModToggle('backfire',this.checked)"> バックファイア</label>
           <label><input type="checkbox" data-mod="tower" onchange="setPlayerModToggle('tower',this.checked)"> タワー</label>
           <label><input type="checkbox" data-mod="helmet" onchange="setPlayerModToggle('helmet',this.checked)"> ヘルメット</label>
           <label><input type="checkbox" data-mod="rock" onchange="setPlayerModToggle('rock',this.checked)"> ロック</label>
@@ -1802,6 +2055,52 @@
     </div>
   </div>
 
+  <!-- RANKED (1v1) -->
+  <div id="ranked" class="screen">
+    <div id="ranked-shell">
+      <div id="ranked-topbar">
+        <div id="ranked-title">🏆 RANKED 1v1</div>
+        <button class="btn btn-secondary" style="margin:0" onclick="rankedLeave()">← LEAVE</button>
+      </div>
+      <div id="ranked-cards">
+        <div class="ranked-card">
+          <div class="ranked-card-label">YOU</div>
+          <div class="ranked-card-rank" id="ranked-self-rank">C</div>
+          <div class="ranked-card-tr" id="ranked-self-tr">2000 TR</div>
+          <div class="ranked-card-points" id="ranked-self-points">0 / 3</div>
+          <div class="ranked-card-points" id="ranked-self-vs">PPS 0.00 · VS 0</div>
+        </div>
+        <div id="ranked-vs">VS</div>
+        <div class="ranked-card opponent">
+          <div class="ranked-card-label">NEAREST TR BOT</div>
+          <div class="ranked-card-rank" id="ranked-opponent-rank">—</div>
+          <div class="ranked-card-tr" id="ranked-opponent-tr">WAITING...</div>
+          <div class="ranked-card-points" id="ranked-opponent-vs">VS —</div>
+        </div>
+      </div>
+      <div id="ranked-status">近いTRのbotと1v1マッチを準備しています...</div>
+      <div id="ranked-room-id">ROOM ------</div>
+      <div id="ranked-rules">U/X/X+ = 7点 · SS〜S- = 5点 · A+以下 = 3点 / TRはユーザー名ごとにサーバー保存</div>
+      <div id="ranked-footer">
+        <button class="btn btn-primary" id="ranked-find-btn" style="display:none;margin:0" onclick="rankedStart()">▶ FIND MATCH</button>
+        <button class="btn btn-secondary" style="margin:0" onclick="openRankLeaderboard()">🏅 RANKING</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rank-leaderboard-overlay">
+    <div class="rank-lb-panel">
+      <div class="rank-lb-head">
+        <h3>🏅 RANKING</h3>
+        <button class="rank-lb-close" onclick="closeRankLeaderboard()">✕ CLOSE</button>
+      </div>
+      <div class="rank-lb-body">
+        <div class="rank-lb-list" id="rank-lb-list"><div class="rank-lb-empty">Loading...</div></div>
+        <div class="rank-lb-detail" id="rank-lb-detail"><div class="rank-lb-empty">プレイヤーを選択してください。</div></div>
+      </div>
+    </div>
+  </div>
+
   <!-- WAITING ROOM -->
   <div id="waiting" class="screen">
     <div class="waiting-card">
@@ -1900,6 +2199,7 @@
               <label><input type="checkbox" data-mod="warlock"> ウォーロック</label>
               <label><input type="checkbox" data-mod="laststand"> ラストスタンド</label>
               <label><input type="checkbox" data-mod="badhole"> バッドホール</label>
+              <label><input type="checkbox" data-mod="backfire"> バックファイア</label>
               <label><input type="checkbox" data-mod="tower"> タワー</label>
               <label><input type="checkbox" data-mod="helmet"> ヘルメット</label>
               <label><input type="checkbox" data-mod="rock"> ロック</label>
@@ -2075,6 +2375,16 @@
           </div>
 
           <div class="hs-row" style="margin-top:0.3rem">
+            <label>🏆 7-Point Match</label>
+            <label class="toggle-switch" style="width:46px;height:24px">
+              <input type="checkbox" id="sevenpoint-toggle" onchange="updateRoomSetting('sevenPointMode',this.checked)">
+              <div class="toggle-track" style="border-color:rgba(255,190,11,0.3)"></div>
+              <div class="toggle-knob"></div>
+            </label>
+            <span class="hs-val" style="font-size:0.65rem;color:rgba(255,190,11,0.5)">ラウンド勝者に1点、先に7点でセット終了</span>
+          </div>
+
+          <div class="hs-row" style="margin-top:0.3rem">
             <label>🎯 Target Mode</label>
             <select id="target-mode-select" onchange="updateRoomSetting('targetMode',this.value)"
               style="flex:1;max-width:150px;background:rgba(0,0,0,0.4);color:#fff;border:1px solid rgba(0,245,255,0.3);border-radius:4px;padding:2px 4px;font-size:0.72rem">
@@ -2180,6 +2490,7 @@
           <label><input type="checkbox" data-mod="warlock" onchange="setPlayerModToggle('warlock',this.checked)"> ウォーロック</label>
           <label><input type="checkbox" data-mod="laststand" onchange="setPlayerModToggle('laststand',this.checked)"> ラストスタンド</label>
           <label><input type="checkbox" data-mod="badhole" onchange="setPlayerModToggle('badhole',this.checked)"> バッドホール</label>
+          <label><input type="checkbox" data-mod="backfire" onchange="setPlayerModToggle('backfire',this.checked)"> バックファイア</label>
           <label><input type="checkbox" data-mod="tower" onchange="setPlayerModToggle('tower',this.checked)"> タワー</label>
           <label><input type="checkbox" data-mod="helmet" onchange="setPlayerModToggle('helmet',this.checked)"> ヘルメット</label>
           <label><input type="checkbox" data-mod="rock" onchange="setPlayerModToggle('rock',this.checked)"> ロック</label>
@@ -2199,6 +2510,7 @@
       <button class="btn btn-primary" id="start-btn" onclick="startGame()" style="display:none">START GAME</button>
       <button class="btn" id="force-end-waiting-btn" onclick="forceEndGame()" style="display:none;margin-top:0.5rem;background:rgba(255,0,110,0.15);border:1px solid rgba(255,0,110,0.5);color:#ff006e;width:100%;">⏹ FORCE END GAME</button>
       <button class="btn btn-secondary" onclick="leaveRoom()" style="margin-top:0.5rem">LEAVE ROOM</button>
+      <button class="btn btn-secondary" id="spectate-switch-btn" onclick="becomeSpectator()" style="margin-top:0.5rem">👁 観戦者になる</button>
     </div>
   </div>
 
@@ -2213,12 +2525,25 @@
         <div id="qp-hud-gain"></div>
         <div id="qp-hud-level-chip">Lv.1</div>
       </div>
-      <div id="qp-hud-m">0.0</div>
+      <div id="qp-hud-m"><span id="qp-hud-m-int">0</span><span id="qp-hud-m-dec" class="qp-hud-m-dec">.0</span></div>
       <div id="qp-hud-accel" style="display:none"><span id="qp-hud-accel-bar"><i id="qp-hud-accel-fill"></i></span><span id="qp-hud-accel-val">-0.25</span></div>
       <div id="qp-hud-penalty" style="display:none"><span>PENALTY</span><span id="qp-hud-penalty-val">×0.00</span></div>
       <div id="qp-hud-targets" class="zero">targeted ×0</div>
+      <div id="qp-rank-badge" style="display:none;align-items:center;gap:0.5rem;margin-top:0.35rem;font-family:'Bebas Neue',sans-serif;letter-spacing:0.08em">
+        <span id="qp-rank-badge-rank" style="display:inline-block;padding:0.1rem 0.45rem;border:1px solid rgba(255,190,11,0.7);border-radius:4px;color:#ffbe0b;font-size:0.95rem">C</span>
+        <span id="qp-rank-badge-tr" style="font-size:0.8rem;color:rgba(255,255,255,0.8)">2000 TR</span>
+        <span id="qp-rank-badge-points" style="font-size:0.8rem;color:#00f5ff">0 / 3</span>
+      </div>
       <div id="qp-hud-mission"></div>
       <div id="qp-hud-hardduo-event" style="display:none"></div>
+    </div>
+    <div id="ranked-hud">
+      <span id="ranked-hud-rank">C</span>
+      <span id="ranked-hud-tr">2000 TR</span>
+      <span id="ranked-hud-points">0 / 3</span>
+      <span id="ranked-hud-opponent">vs —</span>
+      <span id="ranked-hud-self-stats">PPS 0.00 · VS 0</span>
+      <span id="ranked-hud-opponent-stats">PPS — · VS —</span>
     </div>
 
     <!-- Quick Play 試合中のランキング -->
@@ -2329,6 +2654,13 @@
       </select>
     </div>
     <div class="settings-row">
+      <label>QP DEPTH BG (深度背景の視差効果)</label>
+      <select id="qp-depth-bg-select" onchange="updateSetting('qpDepthBg',this.value)">
+        <option value="off" selected>OFF</option>
+        <option value="on">ON</option>
+      </select>
+    </div>
+    <div class="settings-row">
       <label>SHAKE INTENSITY <span class="settings-val" id="shake-intensity-val">100%</span></label>
       <input type="range" id="shake-intensity" min="0" max="200" step="5" value="100" oninput="updateSetting('shakeIntensity',this.value)">
     </div>
@@ -2425,17 +2757,29 @@
     <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">Left / Right key repeat settings</div>
     <div class="settings-row">
       <label>DAS DELAY <span class="settings-val" id="das-delay-val">133ms</span></label>
-      <input type="range" id="das-delay-input" min="0" max="300" step="5" value="133" oninput="updateSetting('dasDelay',this.value)">
+      <input type="range" id="das-delay-input" min="0" max="300" step="1" value="133" oninput="updateSetting('dasDelay',this.value)">
+      <input type="number" id="das-delay-num" min="0" max="300" value="133" oninput="updateSetting('dasDelay',this.value)" style="width:56px;background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.3rem">
+      <select id="das-delay-unit" onchange="updateSetting('dasDelayUnit',this.value)" style="background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.4rem">
+        <option value="ms" selected>ms</option><option value="frames">frames</option>
+      </select>
     </div>
     <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">長押しして加速するまでの時間 (小さい = 即加速)</div>
     <div class="settings-row">
       <label>ARR INTERVAL <span class="settings-val" id="arr-interval-val">20ms</span></label>
-      <input type="range" id="arr-interval-input" min="0" max="100" step="5" value="20" oninput="updateSetting('arrInterval',this.value)">
+      <input type="range" id="arr-interval-input" min="0" max="100" step="1" value="20" oninput="updateSetting('arrInterval',this.value)">
+      <input type="number" id="arr-interval-num" min="0" max="100" value="20" oninput="updateSetting('arrInterval',this.value)" style="width:56px;background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.3rem">
+      <select id="arr-interval-unit" onchange="updateSetting('arrIntervalUnit',this.value)" style="background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.4rem">
+        <option value="ms" selected>ms</option><option value="frames">frames</option>
+      </select>
     </div>
     <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">加速中の繰り返し間隔 (0 = 瞬間移動)</div>
     <div class="settings-row">
       <label>DCD DELAY <span class="settings-val" id="dcd-delay-val">0ms</span></label>
-      <input type="range" id="dcd-delay-input" min="0" max="200" step="10" value="0" oninput="updateSetting('dcdDelay',this.value)">
+      <input type="range" id="dcd-delay-input" min="0" max="200" step="1" value="0" oninput="updateSetting('dcdDelay',this.value)">
+      <input type="number" id="dcd-delay-num" min="0" max="200" value="0" oninput="updateSetting('dcdDelay',this.value)" style="width:56px;background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.3rem">
+      <select id="dcd-delay-unit" onchange="updateSetting('dcdDelayUnit',this.value)" style="background:rgba(0,0,0,0.5);border:1px solid rgba(0,245,255,0.3);border-radius:4px;color:#00f5ff;font-family:'Share Tech Mono',monospace;font-size:0.7rem;padding:0.15rem 0.3rem;margin-left:0.4rem">
+        <option value="ms" selected>ms</option><option value="frames">frames</option>
+      </select>
     </div>
     <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">DAS Cut Delay: ミノ出現直後のDAS誤爆を防ぐ遅延</div>
     <div class="settings-row">
@@ -2481,6 +2825,22 @@
     </div>
     <button id="result-return-btn" class="btn btn-primary" onclick="returnToRoom()" style="display:none">RETURN TO ROOM</button>
     <button class="btn btn-secondary" onclick="backToLobby()" style="margin-top:0.5rem">BACK TO LOBBY</button>
+  </div>
+</div>
+
+<!-- 7-Point Match Round Curtain -->
+<div id="round-curtain-overlay">
+  <div class="curtain-half curtain-left" id="curtain-left">
+    <div class="curtain-name" id="curtain-left-name"></div>
+    <div class="curtain-points" id="curtain-left-points">0</div>
+  </div>
+  <div class="curtain-center">
+    <div class="curtain-round-label" id="curtain-round-label"></div>
+    <div class="curtain-winner-label" id="curtain-winner-label"></div>
+  </div>
+  <div class="curtain-half curtain-right" id="curtain-right">
+    <div class="curtain-name" id="curtain-right-name"></div>
+    <div class="curtain-points" id="curtain-right-points">0</div>
   </div>
 </div>
 

@@ -1,0 +1,19 @@
+{
+  "name": "cc2-loadtest",
+  "version": "1.0.0",
+  "description": "Node.js library & server-side multi-bot load testing harness for cold-clear-2 (TBP)",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "start:mock": "node src/server.js --mock",
+    "test": "node --test test/loadtest.test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}

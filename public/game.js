@@ -9,9 +9,10 @@ function _addGameTicker(fn) {
 }
 
 let mobileControlsEnabled = false; // Mobile controls toggle
-const DEFAULT_SETTINGS={ghostOpacity:40,quality:'ultra',particles:'high',shake:'on',shakeIntensity:100,sfxVolume:70,tilt:'on',softDropInterval:50,dasDelay:133,arrInterval:20,dcdDelay:0,swipeThreshold:10,maxFPS:144,arrowSpeed:100,arrowSize:100,shakeSpeed:100,rippleStrength:100,rippleSpeed:100,
+const DEFAULT_SETTINGS={ghostOpacity:40,quality:'ultra',particles:'high',shake:'on',shakeIntensity:100,sfxVolume:70,tilt:'on',softDropInterval:50,dasDelay:133,arrInterval:20,dcdDelay:0,dasDelayUnit:'ms',arrIntervalUnit:'ms',dcdDelayUnit:'ms',swipeThreshold:10,maxFPS:144,arrowSpeed:100,arrowSize:100,shakeSpeed:100,rippleStrength:100,rippleSpeed:100,
   overlayOpacity:33,
   errorBanner:'on',
+  qpDepthBg:false,
   uiLayout:{boardOffsetY:0,boardScale:100,sideUiOffsetY:0,sideUiFontScale:100},
   dpad:{cross:{x:2,y:55,size:160,opacity:80},shift:{x:2,y:80,size:80,opacity:80},harddrop:{x:20,y:80,size:80,opacity:80},z:{x:38,y:80,size:80,opacity:80},swapCenterDown:false},
   keys:{left:'ArrowLeft',right:'ArrowRight',rotateCW:'ArrowUp',rotateCCW:'KeyZ',rotate180:'KeyA',softDrop:'ArrowDown',hardDrop:'Space',hold:'KeyC',undo:'KeyU',reset:'KeyR'}};
@@ -35,6 +36,7 @@ function applySavedSettings(saved){
       const sd=saved.dpad,su=saved.uiLayout,sk=saved.keys;
       const obj={...saved};delete obj.dpad;delete obj.uiLayout;delete obj.keys;
       Object.assign(base,obj);
+      if(obj.qpDepthBg!==undefined)base.qpDepthBg=(obj.qpDepthBg===true||obj.qpDepthBg==='on');
       if(sk&&typeof sk==='object')base.keys={...base.keys,...sk};
       if(sd&&sd.cross&&sd.shift&&sd.z){
         base.dpad={
@@ -60,6 +62,57 @@ function fetchUserSettings(name, cb){
     if(typeof socket==='undefined'||!socket){cb(null);return;}
     socket.emit('get_user_settings',{name},saved=>cb(saved||null));
   }catch(e){cb(null);}
+}
+function fetchRankData(name, cb){
+  try{
+    if(typeof socket==='undefined'||!socket){cb(null);return;}
+    socket.emit('get_rank_data',{name},data=>cb(data||null));
+  }catch(e){cb(null);}
+}
+function applyRankState(data){
+  if(!data)return;
+  if(typeof data.tr==='number')myRankTR=data.tr;
+  if(data.rank)myRankName=data.rank;
+  if(typeof data.internalRate==='number')myRankInternalRate=data.internalRate;
+  if(typeof data.target==='number')rankPointTarget=data.target;
+  if(data.points&&typeof data.points==='object')rankPoints=data.points;
+  if(data.opponent!==undefined)rankedOpponent=data.opponent;
+  const lobby=document.getElementById('lobby-rank-chip');
+  if(lobby)lobby.textContent=`RANK ${myRankName} · ${Math.round(myRankTR)} TR`;
+  syncRankBadge();
+}
+function rankedOpponentVs(){
+  const target=Math.round((rankedOpponent&&Number(rankedOpponent.vs))||0);
+  const live=Math.round((rankedLiveStats.opponent&&Number(rankedLiveStats.opponent.vs))||0);
+  return live||target;
+}
+function rankedOpponentPps(){
+  const target=Number((rankedOpponent&&rankedOpponent.pps)||0);
+  const live=Number((rankedLiveStats.opponent&&rankedLiveStats.opponent.pps)||0);
+  return (live||target).toFixed(2);
+}
+function syncRankBadge(){
+  const set=(id,text)=>{const el=document.getElementById(id);if(el)el.textContent=text;};
+  const badge=document.getElementById('qp-rank-badge');
+  if(badge)badge.style.display=rankedMode?'flex':'none';
+  set('qp-rank-badge-rank',myRankName);
+  set('qp-rank-badge-tr',`${Math.round(myRankTR)} TR`);
+  set('qp-rank-badge-points',`${rankPoints[myId]||0} / ${rankPointTarget}`);
+  set('ranked-self-rank',myRankName);
+  set('ranked-self-tr',`${Math.round(myRankTR)} TR`);
+  set('ranked-self-points',`${rankPoints[myId]||0} / ${rankPointTarget}`);
+  set('ranked-self-vs',`PPS ${(rankedLiveStats.self.pps||0).toFixed(2)} · VS ${Math.round(rankedLiveStats.self.vs||0)}`);
+  set('ranked-opponent-rank',rankedOpponent?(rankedOpponent.rank||'—'):'—');
+  set('ranked-opponent-tr',rankedOpponent?`${Math.round(rankedOpponent.tr||0)} TR`:'WAITING...');
+  const oppVs=rankedOpponentVs();
+  const oppPps=rankedOpponentPps();
+  set('ranked-opponent-vs',rankedOpponent?`VS ${oppVs} · PPS ${oppPps}`:'VS —');
+  set('ranked-hud-rank',myRankName);
+  set('ranked-hud-tr',`${Math.round(myRankTR)} TR`);
+  set('ranked-hud-points',`${rankPoints[myId]||0} / ${rankPointTarget}`);
+  set('ranked-hud-opponent',rankedOpponent?`vs ${rankedOpponent.name||rankedOpponent.rank}`:'vs —');
+  set('ranked-hud-self-stats',`PPS ${(rankedLiveStats.self.pps||0).toFixed(2)} · VS ${Math.round(rankedLiveStats.self.vs||0)}`);
+  set('ranked-hud-opponent-stats',`PPS ${rankedOpponentPps()} · VS ${rankedOpponentVs()}`);
 }
 function saveSettings(){
   const name=_currentSettingsName();
@@ -120,12 +173,16 @@ function updateSetting(key,val){
   else if(key==='sfx'){settings.sfxVolume=parseInt(val);document.getElementById('sfx-val').textContent=val+'%';sfxVol=parseInt(val)/100;}
   else if(key==='tilt')settings.tilt=val;
   else if(key==='softDropInterval'){settings.softDropInterval=parseInt(val);document.getElementById('soft-drop-val').textContent=val==='0'?'INSTANT':val+'ms';}
-  else if(key==='dasDelay'){settings.dasDelay=parseInt(val);document.getElementById('das-delay-val').textContent=val+'ms';}
-  else if(key==='arrInterval'){settings.arrInterval=parseInt(val);document.getElementById('arr-interval-val').textContent=val+'ms';}
-  else if(key==='dcdDelay'){settings.dcdDelay=parseInt(val);document.getElementById('dcd-delay-val').textContent=val+'ms';}
+  else if(key==='dasDelay'){settings.dasDelay=parseInt(val);const u=settings.dasDelayUnit==='frames'?'f':'ms';document.getElementById('das-delay-val').textContent=val+u;const sl=document.getElementById('das-delay-input'),nm=document.getElementById('das-delay-num');if(sl&&sl.value!=val)sl.value=val;if(nm&&nm.value!=val)nm.value=val;}
+  else if(key==='arrInterval'){settings.arrInterval=parseInt(val);const u=settings.arrIntervalUnit==='frames'?'f':'ms';document.getElementById('arr-interval-val').textContent=val+u;const sl=document.getElementById('arr-interval-input'),nm=document.getElementById('arr-interval-num');if(sl&&sl.value!=val)sl.value=val;if(nm&&nm.value!=val)nm.value=val;}
+  else if(key==='dcdDelay'){settings.dcdDelay=parseInt(val);const u=settings.dcdDelayUnit==='frames'?'f':'ms';document.getElementById('dcd-delay-val').textContent=val+u;const sl=document.getElementById('dcd-delay-input'),nm=document.getElementById('dcd-delay-num');if(sl&&sl.value!=val)sl.value=val;if(nm&&nm.value!=val)nm.value=val;}
+  else if(key==='dasDelayUnit'){settings.dasDelayUnit=val;const el=document.getElementById('das-delay-val');if(el)el.textContent=(settings.dasDelay??0)+(val==='frames'?'f':'ms');}
+  else if(key==='arrIntervalUnit'){settings.arrIntervalUnit=val;const el=document.getElementById('arr-interval-val');if(el)el.textContent=(settings.arrInterval??0)+(val==='frames'?'f':'ms');}
+  else if(key==='dcdDelayUnit'){settings.dcdDelayUnit=val;const el=document.getElementById('dcd-delay-val');if(el)el.textContent=(settings.dcdDelay??0)+(val==='frames'?'f':'ms');}
   else if(key==='swipeThreshold'){settings.swipeThreshold=parseInt(val);document.getElementById('swipe-threshold-val').textContent=val+'px';}
   else if(key==='maxFPS'){settings.maxFPS=parseInt(val);document.getElementById('maxfps-val').textContent=val+'fps';if(gameApp&&gameApp.ticker)gameApp.ticker.maxFPS=parseInt(val);PIXI.Ticker.shared.maxFPS=parseInt(val);}
   else if(key==='errorBanner')settings.errorBanner=val;
+  else if(key==='qpDepthBg')settings.qpDepthBg=(val===true||val==='on');
   else if(key==='dpad'){if(val.part){settings.dpad[val.part]={...settings.dpad[val.part],...val.data};}else{settings.dpad={...settings.dpad,...val};}applyDpadLayout();}
   else if(key==='uiLayout'){settings.uiLayout={...settings.uiLayout,...val};applyUiLayout();}
   else if(key==='keys'){settings.keys={...settings.keys,...val};applySettingsToUI();}
@@ -286,6 +343,8 @@ let slowMode=false; // スローモード
 let season1Mode=false; // シーズン1モード
 let batchComboMode=false; // バッチコンボモード
 let isSpectator=false; // 観戦モードフラグ
+let _joinedAsSpectator=false; // ルームへ観戦者として参加したか
+let pointMatch=null; // 通常ルームの7点マッチ状態
 let myGameMode='tetris'; // 'tetris' or 'puyo' - this player's chosen mode
 let playerModes={}; // map of playerId -> 'tetris'|'puyo'
 let playerMods={}; // map of playerId -> primary mod (compat)
@@ -357,6 +416,8 @@ function showScreen(id){
   const lBtns=document.getElementById('mobile-left-btns');
   if(sdBtn)sdBtn.style.display='none';
   if(lBtns)lBtns.style.display='none';
+  const mobileToggle=document.getElementById('mobile-toggle-btn');
+  if(mobileToggle)mobileToggle.style.display=(id==='game'||id==='game-lobby')?'block':'none';
   showDpad(inGame);
   const dpadBtnWrap=document.getElementById('dpad-layout-btn-wrap');
   if(dpadBtnWrap)dpadBtnWrap.style.display=(mobileControlsEnabled&&id==='game-lobby')?'block':'none';
@@ -492,8 +553,17 @@ function _enterSpectateOnDeath(){
 
 function _offlineSoloGameOverAutoReturn(){
   if(!isOfflineSolo)return;
-  // すぐにタイトルへ戻す
-  setTimeout(()=>backToLobby(),1000);
+  // Show game over screen instead of auto-return
+  setTimeout(()=>{
+    if(gameState && !gameState.alive){
+      const elapsed = performance.now() - (gameState.startTime || performance.now());
+      if(ReplayRecorder.isRecording()){
+        ReplayRecorder.stop(elapsed);
+        window._lastReplayData = ReplayRecorder.export();
+      }
+      qpShowDeathChoice(ReplayRecorder.export(), elapsed);
+    }
+  }, 1000);
 }
 
 function backToLobby(){
@@ -705,6 +775,16 @@ function leaveRoom(){
   if(myName){showGameLobby(null);}
   else{showScreen('lobby');}
 }
+function becomeSpectator(){
+  if(!roomId&&!qpRoomId)return;
+  socket.emit('become_spectator');
+}
+function _syncSpectateSwitchUI(){
+  const w=document.getElementById('spectate-switch-btn');
+  if(w)w.style.display=_joinedAsSpectator?'none':'block';
+  const q=document.getElementById('qp-spectate-btn');
+  if(q)q.style.display=_joinedAsSpectator?'none':'block';
+}
 function startGame(){
   // duoはクイックプレイ専用: 通常ルームでは開始不可（残留duo設定があれば自動無効化）
   if(!quickPlayMode&&roomSettings&&(roomSettings.duoOn||roomSettings.duoHard)){
@@ -734,7 +814,7 @@ function returnToRoom(){
   _stopBlitzUI(); blitzMode=false;
   _stopCheeseUI(); cheeseMode=false;
   bombMode=false;
-  renderer=null;isSpectator=false;
+  renderer=null;isSpectator=false;_joinedAsSpectator=false;
   if(gameApp){try{gameApp.destroy(true);}catch(e){}gameApp=null;}
   const prevRoomId = roomId || _lastUsedRoomId;
   roomId=null;roomPlayers=[];
@@ -766,7 +846,7 @@ function backToLobby(){
   _stopCheeseUI(); cheeseMode=false;
   bombMode=false;
   if(gameApp){try{gameApp.destroy(true);}catch(e){}gameApp=null;}
-  renderer=null;
+  renderer=null;isSpectator=false;_joinedAsSpectator=false;
   const prevRoomId=roomId||_lastUsedRoomId;
   // ルームから正しく退出
   if(roomId){socket.emit('leave_room');}
@@ -797,6 +877,7 @@ function showGameLobby(prevRoomId){
   }
   showScreen('game-lobby');
   socket.emit('set_name',{name:myName});
+  fetchRankData(myName,applyRankState);
   refreshRooms();
   socket.emit('get_online_players');
 }
@@ -831,13 +912,15 @@ socket.on('rooms_list',(list)=>{
     el.innerHTML='<div class="no-rooms">No open rooms</div>';return;
   }
   el.innerHTML=list.map(r=>`
-    <div class="room-item" ${r.started?'':`onclick="glJoinById('${r.id}')"`}>
+    <div class="room-item">
       <div>
         <div class="room-item-id">${r.id}${r.started?' <span style="color:#ff5c8a;font-size:0.7rem">● IN GAME</span>':''}</div>
-        <div class="room-item-players">${r.players.join(', ')}</div>
+        <div class="room-item-players">${r.players.join(', ')}${r.spectators?` <span style="color:#ffbe0b">(${r.spectators}観戦)</span>`:''}</div>
       </div>
       <div style="display:flex;align-items:center;gap:0.5rem">
-        <div class="room-item-join">${r.started?'試合中':`${r.count}/3 JOIN ▶`}</div>
+        <div class="room-item-join">${r.started?'試合中':`${r.count}/3`}</div>
+        ${r.started?'':`<button class="room-item-play" onclick="event.stopPropagation();glJoinById('${r.id}')">JOIN ▶</button>`}
+        <button class="room-item-spectate" onclick="event.stopPropagation();glSpectateById('${r.id}')">👁 観戦</button>
         <button class="room-item-delete" onclick="event.stopPropagation();deleteRoom('${r.id}')" title="ルームを削除">🗑 削除</button>
       </div>
     </div>`).join('');
@@ -892,9 +975,20 @@ function glJoinRoom(){
   glJoinById(rid);
 }
 
+function glSpectateRoom(){
+  const rid=document.getElementById('gl-join-id-input').value.trim().toUpperCase();
+  if(!rid){document.getElementById('gl-error').textContent='Enter a Room ID';return;}
+  glSpectateById(rid);
+}
+
 function glJoinById(rid){
   document.getElementById('gl-error').textContent='';
-  socket.emit('rejoin_room',{roomId:rid,name:myName});
+  socket.emit('join_room',{roomId:rid,name:myName,mode:'player'});
+}
+
+function glSpectateById(rid){
+  document.getElementById('gl-error').textContent='';
+  socket.emit('join_room',{roomId:rid,name:myName,mode:'spectator'});
 }
 
 function rejoinPrevRoom(){
@@ -986,8 +1080,9 @@ const MOD_DESCRIPTIONS = {
   doubleGarbage: '受けるゴミが2倍になる（受信側×2）',
   allspin: 'MINI→TSPIN + 連続同種消除で耐久ゴミ出現',
   warlock: 'スピン消去なしで2行送信+その瞬間にB2B+1、連続同数消去で耐久ゴミ4段、B2Bボーナス2、受けるゴミは穴バラバラ・半減・3秒準備、送る攻撃もB2B解除時以外は半減、重力がレベルで増えない',
-  laststand: '受けるゴミ2倍・10秒ためて一括投入。7秒時点で10ライン以上は「!」で再構成(4+4+余り)、20以上は「!!」でさらに遅延',
+  laststand: '受けるゴミ3倍・10秒ためて一括投入（穴は1列に揃える）。7秒時点で10ライン以上は「!」で再構成(4+4+余り)、20以上は「!!」でさらに遅延。次のゴミの穴を盤面下に矢印で表示(2つ先まで)。開始時に永久ゴミ6段が出現',
   badhole: '受ける攻撃半減・一度に最大2段・穴4~6個・出現2秒遅延・ゴミ消去で白枠(次の消去の攻撃2倍)・盤面のゴミ行が3行未満になると0.5秒ごとに補充',
+  backfire: 'QP専用: 送った火力の100%が自分へ戻る（B2B減衰なし・相手への送信量は維持）',
   tower: '永久ゴミ段数=10-レベル(最初10ライン、常に最下段)。レベルは攻撃したミノライン分で上昇、時間経過で減少(0.02/0.1秒)。受けるゴミ量×(Lv+5)/10',
   helmet: '受けるゴミは横に連続した2穴。NEXTに30%の確率で偽のミノが表示され、盤面出現時に本物へ変化。各ミノに30%の確率で1〜3回連続して出る',
   rock: '受けるゴミは全て穴なし(藍→紺のグラデーション)。盤面にゴミが残る間は攻撃が吸収され、その分の穴なしゴミが消える(消費=攻撃値/2+1)。全消去時のみ本来の攻撃を送信',
@@ -1037,7 +1132,7 @@ socket.on('bot_code_error',({type,botName,message})=>{
   el.title=message;
 });
 
-socket.on('rejoin_result',({success,roomId:rid,players,host,mutationMode:mu,mutationSeed:ms,roomSettings:rs,quickPlayMode:qpm})=>{
+socket.on('rejoin_result',({success,roomId:rid,players,host,mutationMode:mu,mutationSeed:ms,roomSettings:rs,quickPlayMode:qpm,rankedMode:rkm})=>{
   if(!success){
     if(myName)showGameLobby(null);
     else document.getElementById('name-modal').classList.remove('hidden');
@@ -1045,9 +1140,18 @@ socket.on('rejoin_result',({success,roomId:rid,players,host,mutationMode:mu,muta
   }
   roomId=rid;roomPlayers=players;
   isHost=(socket.id===host);
+  if(rkm){
+    rankedMode=true;quickPlayMode=false;
+    const btn=document.getElementById('ranked-find-btn');if(btn){btn.style.display='block';btn.disabled=false;btn.textContent='▶ FIND MATCH';}
+    showScreen('ranked');
+    fetchRankData(myName,applyRankState);
+    syncRankBadge();
+    return;
+  }
   if(qpm){
     quickPlayMode=true;qpRoomId=rid;
     qpMatchReset();
+    _qpHardDuoEvent = null;
     showScreen('quickplay');
     qpEnsureStarfield();
     document.getElementById('qp-room-id').textContent=rid;
@@ -1071,13 +1175,23 @@ socket.on('rejoin_result',({success,roomId:rid,players,host,mutationMode:mu,muta
   showScreen('waiting');
 });
 
-socket.on('room_created',({roomId:rid,players,quickPlayMode:qpm})=>{
+socket.on('room_created',({roomId:rid,players,quickPlayMode:qpm,rankedMode:rkm})=>{
   roomId=rid;_lastUsedRoomId=rid;roomPlayers=players;isHost=true;
+  if(rkm){
+    quickPlayMode=false;rankedMode=true;
+    const ridEl=document.getElementById('ranked-room-id');if(ridEl)ridEl.textContent=`ROOM ${rid}`;
+    const btn=document.getElementById('ranked-find-btn');if(btn){btn.style.display='none';btn.disabled=false;btn.textContent='▶ FIND MATCH';}
+    showScreen('ranked');
+    syncRankBadge();
+    if(rankedAutoStart){rankedAutoStart=false;rankedWaitForOpponentCheck();}
+    return;
+  }
   if(qpm){
     quickPlayMode=true;qpRoomId=rid;
     qpPlayers=Array.isArray(players)?players:[];
     qpPlayerMap={};qpPlayers.forEach(p=>qpPlayerMap[p.id]=p);
     qpMatchReset();
+    _qpHardDuoEvent = null;
     showScreen('quickplay');
     qpEnsureStarfield();
     document.getElementById('qp-play-btn').style.display='block';
@@ -1099,12 +1213,16 @@ socket.on('room_created',({roomId:rid,players,quickPlayMode:qpm})=>{
   // Push initial settings to server
   socket.emit('set_room_settings', roomSettings);
 });
-socket.on('room_joined',({roomId:rid,players,quickPlayMode:qpm})=>{
+socket.on('room_joined',({roomId:rid,players,quickPlayMode:qpm,spectator})=>{
   roomId=rid;_lastUsedRoomId=rid;roomPlayers=players;isHost=false;
+  _joinedAsSpectator=!!spectator;
+  isSpectator=_joinedAsSpectator;
+  _syncSpectateSwitchUI();
   if(qpm){
     quickPlayMode=true;qpRoomId=rid;
     qpPlayerMap={};qpPlayers.forEach(p=>qpPlayerMap[p.id]=p);
     qpMatchReset();
+    _qpHardDuoEvent = null;
     showScreen('quickplay');
     qpEnsureStarfield();
     document.getElementById('qp-play-btn').style.display='none';
@@ -1116,6 +1234,14 @@ socket.on('room_joined',({roomId:rid,players,quickPlayMode:qpm})=>{
   showScreen('waiting');updatePlayerList(players);
   document.getElementById('mutation-row-wrap').style.display='none';
   document.getElementById('host-settings-wrap').style.display='none';
+  const oldBanner=document.getElementById('spectate-banner');if(oldBanner)oldBanner.remove();
+  if(_joinedAsSpectator){
+    const banner=document.createElement('div');
+    banner.id='spectate-banner';
+    banner.style.cssText='position:fixed;top:10px;left:50%;transform:translateX(-50%);background:rgba(255,190,11,0.15);border:1px solid rgba(255,190,11,0.5);color:#ffbe0b;padding:0.4rem 1.2rem;border-radius:20px;font-family:Orbitron,sans-serif;font-size:0.75rem;letter-spacing:0.1em;z-index:100;pointer-events:none;';
+    banner.textContent='👁 観戦者として参加中';
+    document.body.appendChild(banner);
+  }
 });
 socket.on('player_modes_update',({playerModes:pm})=>{
   playerModes=pm||{};
@@ -1174,6 +1300,20 @@ socket.on('player_left',()=>addChatSystem('Player left'));
 // ── QUICK PLAY (クイックプレイ・登山モード) ──────────────────────
 // ══════════════════════════════════════════════════════════════════
 let quickPlayMode=false;
+let rankedMode=false;
+let myRankTR=2000;
+let myRankName='C';
+let myRankInternalRate=100;
+let rankPointTarget=3;
+let rankPoints={};
+let rankedOpponent=null;
+let lastRankResult=null;
+let rankedSearching=false;
+let rankedSearchTimer=null;
+let rankedPreMatchTimer=null;
+let rankedStatsTimer=null;
+let rankedAutoStart=false;
+let rankedLiveStats={self:{pps:0,apm:0,vs:0},opponent:{pps:0,apm:0,vs:0}};
 let qpRoomId=null;
 let qpPlayers=[];
 let qpPlayerMap={};
@@ -1189,18 +1329,29 @@ let qpMyXp=0;
 let qpMyTargetedBy=0;
 let qpLastGainSeen=0;
 let qpLastClearGain=0;
+let qpLastPartnerClearGain=0;
 let qpMyPenaltyMult=0; // drop mode: 降下ペナルティ倍率（サーバー権威）
 let qpMyMission=null;
 let _qpHardDuoEvent=null;
+// 深度効果の中心（マウスポインタ追従）
+let _qpMouseCenterX = 0.5;
+let _qpMouseCenterY = 0.5;
+
 function qpIsDuoHardMode(){ return !!(roomSettings && roomSettings.duoHard && quickPlayMode); }
 let qpGameStarted=false;
 let qpDuoPartnerId=null;
+// 死亡後にサーバーが勝手に試合を再開しないためのガード（明示的にPLAYを押したときだけ解除）
+let qpAwaitingStart=false;
+let qpStartRequested=false;
 let qpStarSpeed=0.05;
 let _qpStarSpeedTgt=0.05;
 let qpStarDrop=0;
 let _qpSteamBoost=0;                      // ライン消去で湯気が一瞬湧く量
 let _qpLastLocalClearMs=0;
 let _qpSteamColLv=-1,_qpSteamColVal=0x06d6a0;
+// LEADER状態: m100突破で+10m＆10秒間の炎/煙パーティクル（m加速度で強さが変わる）
+let _qpLeaderUntil=0;
+let _qpMBounce=0; // 白い数字によるm上昇で跳ねるエネルギー
 // ── quickplay drop mode ──────────────────────────────────────────
 // サーバー計算の「高度→降下速度」をクライアントで補間し、背景（星・湯気）の流れに使う。
 // サーバーは qp_update でしか値を送らないので、間の降下はローカルで行う。
@@ -1304,7 +1455,9 @@ function qpGarbageReady(ms, fromPuyo, lines){
     if(fromPuyo) return Math.round(Math.max(0,lines||0)*1000/_QPGARBAGE_READY_DIVISOR);
     return 0;
   }
-  return quickPlayMode?3000:ms;
+  if(!quickPlayMode)return ms;
+  if((roomSettings&&roomSettings.expertMode)||_qpDropMode)return 2000;
+  return 3000;
 }
 
 // duo設定UIはクイックプレイ専用（ホストのみ表示）。通常ルームでは一切表示・反映しない
@@ -1398,11 +1551,55 @@ function qpCellColor(v){
   if(v==='R')return '#3a4151';
   return '#445566';
 }
+const QP_GARBAGE_FLAG_KEYS=['serial','end','badHole','dice','messy','block','helmet','fromPuyo','laststandConsecutive','duoHard'];
+let _qpGarbageTrackId=0;
+function qpSyncGarbageTrack(t,item){
+  t.fromId=item.fromId;t.holeCol=item.holeCol;t.holes3=item.holes3;t.lines=item.lines;
+  for(const k of QP_GARBAGE_FLAG_KEYS)t[k]=!!item[k];
+  return t;
+}
+function qpGarbageTrackMatches(t,item){
+  if(t.fromId!==undefined&&item.fromId!==undefined&&t.fromId!==item.fromId)return false;
+  if(t.holeCol!==undefined&&item.holeCol!==undefined&&t.holeCol!==item.holeCol)return false;
+  if((t.holes3||0)!==(item.holes3||0))return false;
+  for(const k of QP_GARBAGE_FLAG_KEYS){if(!!t[k]!==!!item[k])return false;}
+  return true;
+}
+function qpMatchGarbageTracks(d,queue){
+  const prev=Array.isArray(d._garbageTracks)?d._garbageTracks:[];
+  const used=new Set();
+  const now=performance.now();
+  const next=new Array(queue.length);
+  for(let qi=0;qi<queue.length;qi++){
+    const item=queue[qi];
+    let best=-1;
+    for(let i=0;i<prev.length;i++){
+      if(!used.has(i)&&qpGarbageTrackMatches(prev[i],item)){best=i;break;}
+    }
+    if(best>=0){used.add(best);next[qi]=qpSyncGarbageTrack(prev[best],item);}
+  }
+  const spare=[];
+  for(let i=0;i<prev.length;i++)if(!used.has(i))spare.push(i);
+  for(let qi=0;qi<queue.length;qi++){
+    if(next[qi])continue;
+    const item=queue[qi];
+    if(spare.length){
+      const i=spare.shift();used.add(i);
+      next[qi]=qpSyncGarbageTrack(prev[i],item);
+    }else{
+      const track=qpSyncGarbageTrack({id:++_qpGarbageTrackId,start:now},item);
+      next[qi]=track;
+    }
+  }
+  d._garbageTracks=next;
+  return next;
+}
 
 // ── 星の海（3Dパララックス背景） ────────────────────────────────
 let _qpStarApp=null;
 let _qpStars=[];
 function qpEnsureStarfield(){
+  qpBgPreload();
   const host=document.getElementById('qp-starfield');
   if(!host)return;
   if(_qpStarApp&&!_qpStarApp.destroyed){ return; }
@@ -1461,35 +1658,344 @@ function qpDestroyStarfield(){
 //   _qpSteamTex, _qpRiseParticles, _qpSteamPool, _qpRiseAcc
 function _qpMainBW(host){ return host.mainBW||BOARD_W*(host._uiScale||1); }
 function _qpMainBH(host){ return host.mainBH||BOARD_H*(host._uiScale||1); }
-// QP背景の星・湯気を生成する（GameRenderer._qpMakeSteamTexture と同一）
-function qpSteamTextureMake(){
-  const S=32;
+// LEADER演出用: 細かい粒を大量に散らしたテクスチャ（192px）
+// 1650m以降の星ゾーン用: 白い薄い綿テクスチャ（湯気参考・大きめ柔らかく薄め）
+function qpCottonTextureMake(){
+  const S=128;
   const cv=document.createElement('canvas');cv.width=S;cv.height=S;
   const ctx=cv.getContext('2d');
   ctx.clearRect(0,0,S,S);
-  const count=settings.quality==='minimum'?100:160;
+  const blob=(x,y,r,a)=>{
+    const g=ctx.createRadialGradient(x,y,1,x,y,r);
+    g.addColorStop(0,'rgba(255,255,255,'+a+')');
+    g.addColorStop(0.55,'rgba(250,250,255,'+(a*0.55)+')');
+    g.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();
+  };
+  // 数個の柔らかい塊を重ねて綿の塊に
+  const n=4;
+  for(let i=0;i<n;i++){
+    const ang=(i/n)*Math.PI*2+Math.random();
+    const rr=S*0.16*(0.6+Math.random()*0.5);
+    blob(S/2+Math.cos(ang)*rr, S/2+Math.sin(ang)*rr*0.8, S*(0.22+Math.random()*0.14), 0.16+Math.random()*0.08);
+  }
+  blob(S/2,S/2,S*0.3,0.2);
+  try{ return PIXI.Texture.from(cv); }catch(e){ return PIXI.Texture.WHITE; }
+}
+function qpFineGrainTextureMake(){
+  const S=192;
+  const cv=document.createElement('canvas');cv.width=S;cv.height=S;
+  const ctx=cv.getContext('2d');
+  ctx.clearRect(0,0,S,S);
+  const count=settings.quality==='minimum'?700:1800;
+  const ph1=Math.random()*Math.PI*2, ph2=Math.random()*Math.PI*2;
+  for(let i=0;i<count;i++){
+    const ang=Math.random()*Math.PI*2;
+    // 円を少し崩した形（角度ごとに半径を揺らす）
+    const wob=1+0.22*Math.sin(ang*3+ph1)+0.13*Math.sin(ang*5+ph2);
+    const r=Math.pow(Math.random(),0.6)*S*0.46*wob;
+    const x=S/2+Math.cos(ang)*r, y=S/2+Math.sin(ang)*r;
+    const rad=0.3+Math.random()*0.7;
+    ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);
+    ctx.fillStyle=`rgba(255,255,255,${(0.25+Math.random()*0.6).toFixed(2)})`;
+    ctx.fill();
+  }
+  try{ return PIXI.Texture.from(cv); }catch(e){ return PIXI.Texture.WHITE; }
+}
+// QP背景の星・湯気を生成する（GameRenderer._qpMakeSteamTexture と同一）
+function qpSteamTextureMake(){
+  const S=48;
+  const cv=document.createElement('canvas');cv.width=S;cv.height=S;
+  const ctx=cv.getContext('2d');
+  ctx.clearRect(0,0,S,S);
+  const count=settings.quality==='minimum'?260:420;
   for(let i=0;i<count;i++){
     const ang=Math.random()*Math.PI*2;
     const r=Math.pow(Math.random(),0.6)*S*0.44;
     const x=S/2+Math.cos(ang)*r, y=S/2+Math.sin(ang)*r;
-    const rad=0.45+Math.random()*0.6;
+    const rad=0.22+Math.random()*0.4;
     ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);
     ctx.fillStyle=`rgba(255,255,255,${(0.35+Math.random()*0.65).toFixed(2)})`;
     ctx.fill();
   }
   try{ return PIXI.Texture.from(cv); }catch(e){ return PIXI.Texture.WHITE; }
 }
+const QP_BG_IMG_COUNT=10;
+const QP_BG_TOP_M=1650;
+const QP_BG_FADE_M=80;
+const QP_BG_IMG_W=2624;
+const QP_BG_IMG_H=6528;
+const QP_BG_TEX_W=1024;
+const QP_BG_TEX_H=Math.round(QP_BG_TEX_W*QP_BG_IMG_H/QP_BG_IMG_W);
+const _qpBgTexCache=new Map();
+const _qpBgDepthCache=new Map();
+
+// Depth parallax PIXI Filter — depthmap-wallpaper (rocksdanister) の fake3d 手法
+// fake3d = UV + (depth - 0.5) * uPlayer / uThreshold、mirrored() でサンプリング
+// uPlayer は「プレイヤーがその画像（ストリップ）内のどこにいるか」中心からのオフセット
+const _qpDepthFrag=`precision mediump float;
+varying vec2 vTextureCoord;
+uniform sampler2D uSampler;
+uniform sampler2D uDepthSampler;
+uniform vec2 uThreshold;  // x/y movement intensity（小さいほどブレ大）
+uniform vec2 uPlayer;     // ストリップ中心基準のプレイヤー位置オフスト (-0.5..0.5)
+uniform vec2 uAreaSize;   // filter area size in px
+uniform vec2 uVRange;     // visible v range inside the strip (x=offset, y=scale)
+uniform float uScroll;
+
+vec2 mirrored(vec2 v) {
+  vec2 m = mod(v,2.);
+  return mix(m,2.0 - m, step(1.0 ,m));
+}
+
+void main() {
+  vec2 uv = vTextureCoord;
+  // map the filter area back onto the full strip (filter area is clipped to the viewport)
+  vec2 stripUV = vec2(uv.x, uVRange.x + uv.y * uVRange.y);
+  float depth = texture2D(uDepthSampler, stripUV).r;
+  vec2 fake3d = uv + (depth - 0.5) * uPlayer / uThreshold;
+  // 登り速度による縦視差（px→UV）
+  fake3d.y += (depth - 0.5) * uScroll / max(uAreaSize.y, 1.0);
+  gl_FragColor = texture2D(uSampler, mirrored(fake3d));
+}
+`;
+
+// depthmap-wallpaper 準拠のカーソル追従:
+// 原点(追跡開始位置)からの差分を±0.5にクランプ（端で原点が追従しドラッグを続けられる）、
+// 0.5倍してY反転、5*0.016/frameでlerp。マウスとタッチの両方に対応。
+const _qpDepthCursor = { x: 0, y: 0, originX: -1, originY: -1 };
+function _qpPointerMove(pageX, pageY){
+  const W = window.innerWidth || 1, H = window.innerHeight || 1;
+  if (_qpDepthCursor.originX < 0) { _qpDepthCursor.originX = pageX; _qpDepthCursor.originY = pageY; }
+  let vx = (_qpDepthCursor.originX - pageX) / W;
+  let vy = (_qpDepthCursor.originY - pageY) / H;
+  const CL=2.0; // クランプ4倍（±0.5→±2.0）
+  if (vx < -CL) { _qpDepthCursor.originX -= (vx + CL) * W; vx = -CL; }
+  else if (vx > CL) { _qpDepthCursor.originX -= (vx - CL) * W; vx = CL; }
+  if (vy < -CL) { _qpDepthCursor.originY -= (vy + CL) * H; vy = -CL; }
+  else if (vy > CL) { _qpDepthCursor.originY -= (vy - CL) * H; vy = CL; }
+  _qpDepthCursor.x = vx; _qpDepthCursor.y = vy;
+}
+function _onMouseMove(e){ _qpPointerMove(e.pageX, e.pageY); }
+function _onTouchStart(e){ const t=e.touches&&e.touches[0]; if(t){ _qpDepthCursor.originX=t.pageX; _qpDepthCursor.originY=t.pageY; } }
+function _onTouchMove(e){ const t=e.touches&&e.touches[0]; if(t)_qpPointerMove(t.pageX,t.pageY); }
+function qpDepthCursorUpdate(){
+  const px = _qpDepthCursor.x * 0.5, py = -_qpDepthCursor.y * 0.5;
+  _qpDepthCursor.x_ = _qpDepthCursor.x_ === undefined ? px : _qpDepthCursor.x_ + (px - _qpDepthCursor.x_) * 0.08;
+  _qpDepthCursor.y_ = _qpDepthCursor.y_ === undefined ? py : _qpDepthCursor.y_ + (py - _qpDepthCursor.y_) * 0.08;
+  return { x: _qpDepthCursor.x_, y: _qpDepthCursor.y_ };
+}
+function qpGetDepthFilter(depthTex){
+  const f = new PIXI.Filter(null, _qpDepthFrag, {
+    uDepthSampler: depthTex || qpNeutralDepthTexture(),
+    uThreshold: { x: 6, y: 3 },
+    uPlayer: { x: 0, y: 0 },
+    uAreaSize: { x: 1, y: 1 },
+    uVRange: { x: 0, y: 1 },
+    uScroll: 0
+  });
+  f.padding = 0;
+  return f;
+}
+// 深度画像が読み込まれるまでの中性値（0.5 = 変位なし）
+function qpNeutralDepthTexture(){
+  if(qpNeutralDepthTexture._tex)return qpNeutralDepthTexture._tex;
+  try{
+    const cv=document.createElement('canvas');
+    cv.width=2;cv.height=2;
+    const ctx=cv.getContext('2d');
+    ctx.fillStyle='rgb(128,128,128)';
+    ctx.fillRect(0,0,2,2);
+    qpNeutralDepthTexture._tex=PIXI.Texture.from(cv);
+  }catch(e){ qpNeutralDepthTexture._tex=PIXI.Texture.WHITE; }
+  return qpNeutralDepthTexture._tex;
+}
+
+function qpBgLoadDepth(i){
+  const url='/depth/'+i+'.png';
+  console.log('[QP BG] Loading depth map:', url);
+  // Try to load existing depth map first
+  if(typeof createImageBitmap!=='function'){
+    return new Promise(resolve=>{
+      const img=new Image();
+      img.onload=()=>{
+        console.log('[QP BG] Depth map loaded (Image):', i);
+        resolve(PIXI.Texture.from(img));
+      };
+      img.onerror=()=>{
+        console.warn('[QP BG] Depth map failed, using synthetic:', i);
+        resolve(qpGenerateSyntheticDepth(i));
+      };
+      img.src=url;
+    });
+  }
+  return fetch(url).then(r=>{
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    console.log('[QP BG] Depth map fetched:', i, r.status);
+    return r.blob();
+  }).then(blob=>createImageBitmap(blob,{resizeWidth:QP_BG_TEX_W,resizeHeight:QP_BG_TEX_H,resizeQuality:'high'})
+    .then(bmp=>{
+      console.log('[QP BG] Depth map bitmap created:', i);
+      return PIXI.Texture.from(bmp);
+    }))
+    .catch(e=>{
+      console.warn('[QP BG] Depth map error, using synthetic:', i, e);
+      return qpGenerateSyntheticDepth(i);
+    });
+}
+
+// Generate synthetic depth map (fallback when ./depth/N.png is unavailable)
+function qpGenerateSyntheticDepth(i){
+  console.log('[QP BG] Generating synthetic depth:', i);
+  return new Promise(resolve=>{
+    const cv=document.createElement('canvas');
+    cv.width=QP_BG_TEX_W; cv.height=QP_BG_TEX_H;
+    const ctx=cv.getContext('2d');
+    // vertical gradient: far (dark) at the top, near (bright) at the bottom
+    const grad=ctx.createLinearGradient(0,0,0,QP_BG_TEX_H);
+    grad.addColorStop(0,'rgb(40,40,40)');
+    grad.addColorStop(0.5,'rgb(120,120,120)');
+    grad.addColorStop(1,'rgb(220,220,220)');
+    ctx.fillStyle=grad;
+    ctx.fillRect(0,0,QP_BG_TEX_W,QP_BG_TEX_H);
+    resolve(PIXI.Texture.from(cv));
+  });
+}
+
+function qpBgDepth(i){
+  if(_qpBgDepthCache.has(i))return _qpBgDepthCache.get(i);
+  const p=qpBgLoadDepth(i);
+  _qpBgDepthCache.set(i,p);
+  return p;
+}
+function qpBgTextureFromImage(url){
+  return new Promise(resolve=>{
+    const img=new Image();
+    img.onload=()=>{
+      try{
+        const cv=document.createElement('canvas');
+        cv.width=QP_BG_TEX_W;cv.height=QP_BG_TEX_H;
+        cv.getContext('2d').drawImage(img,0,0,QP_BG_TEX_W,QP_BG_TEX_H);
+        resolve(PIXI.Texture.from(cv));
+      }catch(e){ resolve(PIXI.Texture.from(url)); }
+    };
+    img.onerror=()=>{ try{ resolve(PIXI.Texture.from(url)); }catch(e){ resolve(null); } };
+    img.src=url;
+  });
+}
+function qpBgLoadTexture(i){
+  const url='/background/'+i+'.webp';
+  if(typeof createImageBitmap!=='function')return qpBgTextureFromImage(url);
+  return fetch(url).then(r=>{
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return r.blob();
+  }).then(blob=>createImageBitmap(blob,{resizeWidth:QP_BG_TEX_W,resizeHeight:QP_BG_TEX_H,resizeQuality:'high'})
+    .then(bmp=>PIXI.Texture.from(bmp)))
+    .catch(()=>qpBgTextureFromImage(url));
+}
+function qpBgTexture(i){
+  if(_qpBgTexCache.has(i))return _qpBgTexCache.get(i);
+  const p=qpBgLoadTexture(i);
+  _qpBgTexCache.set(i,p);
+  return p;
+}
+function qpBgPreload(){
+  for(let i=1;i<=QP_BG_IMG_COUNT;i++)qpBgTexture(i);
+}
+function qpBgStripMap(m,W,H){
+  const imgH=Math.max(H||0,(W||0)*(QP_BG_IMG_H/QP_BG_IMG_W));
+  const stripH=imgH*QP_BG_IMG_COUNT;
+  const camMax=Math.max(0,stripH-(H||0));
+  const clamped=Math.max(1,Math.min(QP_BG_TOP_M,m||1));
+  const camY=(1-(clamped-1)/(QP_BG_TOP_M-1))*camMax;
+  const imgAlpha=Math.max(0,Math.min(1,1-((m||1)-QP_BG_TOP_M)/QP_BG_FADE_M));
+  return {imgH,stripH,camY,imgAlpha,starAlpha:1-imgAlpha};
+}
+function qpBgImagesInit(host){
+  if(!host||!host.bgLayer||host._qpBgImgLayer)return;
+  const layer=new PIXI.Container();
+  host.bgLayer.addChild(layer);
+  host._qpBgImgLayer=layer;
+  host._qpBgImgSprites=[];
+  for(let i=1;i<=QP_BG_IMG_COUNT;i++){
+    const sp=new PIXI.Sprite(PIXI.Texture.EMPTY);
+    sp.anchor.set(0,0);sp.visible=false;
+    layer.addChild(sp);
+    host._qpBgImgSprites.push(sp);
+    qpBgTexture(i).then(tex=>{
+      if(tex&&!sp.destroyed){sp.texture=tex;sp._qpHasTex=true;}
+    });
+    // 各スプライトは ./background/N.webp に対応する ./depth/N.png を深度マップとして使う
+    const filter=qpGetDepthFilter(null);
+    sp.filters=[filter];
+    if(!host._qpBgDepthFilters)host._qpBgDepthFilters=[];
+    host._qpBgDepthFilters[i-1]=filter;
+    qpBgDepth(i).then(dtex=>{
+      if(dtex&&!sp.destroyed){
+        filter.uniforms.uDepthSampler=dtex;
+        console.log('[QP BG] depth filter ready for background/'+i+'.webp');
+      }
+    });
+  }
+  layer.alpha=0;
+}
+function qpBgImagesUpdate(host, renderer){
+  const layer=host._qpBgImgLayer,sprites=host._qpBgImgSprites;
+  if(!layer||!sprites||!sprites.length)return {imgAlpha:0,starAlpha:1,imgH:0,stripH:0,camY:0};
+  const m=(typeof qpMyDisplayM==='number')?qpMyDisplayM:(qpMyLastServerM||0);
+  const map=qpBgStripMap(m,host.W,host.H);
+  const filters=host._qpBgDepthFilters||[];
+  const speed = typeof qpStarSpeed==='number' ? qpStarSpeed : 0;
+  const scrollPx = Math.min(40, speed*2);
+  for(let i=0;i<sprites.length;i++){
+    const sp=sprites[i];
+    const tw=(sp.texture&&sp.texture.width>1)?sp.texture.width:QP_BG_TEX_W;
+    const th=(sp.texture&&sp.texture.height>1)?sp.texture.height:QP_BG_TEX_H;
+    const dy=(sprites.length-1-i)*map.imgH;
+    sp.x=0;sp.y=dy;
+    sp.scale.set((host.W||0)/tw,map.imgH/th);
+    // 画面外に出ているスプライトは描画しない（フィルタの負荷も減る）
+    const top=dy-map.camY, bottom=top+map.imgH;
+    const onScreen=(bottom>0&&top<(host.H||0));
+    sp.visible=!!sp._qpHasTex&&onScreen;
+    const f=filters[i];
+    if(!f)continue;
+    // 深度背景は設定でオンのときのみ有効（デフォルトオフ）
+    const wantDepth=!!settings.qpDepthBg;
+    const hasDepth=!!(sp.filters&&sp.filters.length);
+    if(wantDepth!==hasDepth)sp.filters=wantDepth?[f]:null;
+    if(!wantDepth)continue;
+    // フィルタ領域（可視部分）のローカルv範囲
+    const v0=Math.max(0,map.camY-dy);
+    const v1=Math.min(map.imgH,map.camY+(host.H||0)-dy);
+    const visH=Math.max(1,v1-v0);
+    f.uniforms.uAreaSize={x:(host.W||0),y:visH};
+    f.uniforms.uVRange={x:v0/map.imgH,y:visH/map.imgH};
+    // 仮想ポインタ: 画像ごとに上(-1.0)→下(+1.0)へ動く（画像が変われば上に戻って繰り返す）。
+    // 横方向はマウス追従（原点ドラッグ差分、lerp、クランプ4倍）
+    const prog=Math.max(0,Math.min(1,((dy+map.imgH)-(map.camY+(host.H||0)))/Math.max(1,map.imgH-(host.H||0))));
+    const sweepY=-1.0+prog*2.0;
+    const cur=qpDepthCursorUpdate();
+    f.uniforms.uPlayer={x:cur.x,y:sweepY};
+    f.uniforms.uScroll=scrollPx;
+  }
+  layer.y = -map.camY;
+  layer.alpha=map.imgAlpha;
+  layer.visible=map.imgAlpha>0.001;
+  return map;
+}
 // QP背景レイヤ（星Graphics + 湯気プール）を host に用意する
 function qpBgStarsInit(host){
   host.bgLayer=new PIXI.Container();
   host.root.addChild(host.bgLayer);
+  qpBgImagesInit(host);
   host._qpBgStarsG=new PIXI.Graphics();host.bgLayer.addChild(host._qpBgStarsG);
   host._qpBgStars=[];
-  const n=settings.quality==='minimum'?60:settings.quality==='low'?120:220;
+  const n=settings.quality==='minimum'?110:settings.quality==='low'?220:400;
   for(let i=0;i<n;i++){
     host._qpBgStars.push({
       x:Math.random()*host.W,y:Math.random()*host.H,
-      z:0.15+Math.random()*0.85,s:Math.random()<0.12?3.4:1.6,
+      z:0.15+Math.random()*0.85,s:Math.random()<0.12?1.05:0.55,
       tw:Math.random()*Math.PI*2,col:[0x00f5ff,0xffbe0b,0xff8ab4,0xffffff][i%4]
     });
   }
@@ -1499,33 +2005,78 @@ function qpBgStarsInit(host){
   host._qpRiseAcc=0;
 }
 // プレイ中の背景の星（クライム速度に応じて流れる）GameRenderer._qpBgStarsUpdate と同一
-function qpBgStarsUpdateFor(host,dt){
+function qpBgStarsUpdateFor(host,dt,renderer){
+  const bgmap=qpBgImagesUpdate(host,renderer);
   const g=host._qpBgStarsG; if(!g)return;
   g.clear();
+  const starAlpha=bgmap?bgmap.starAlpha:1;
   const stars=host._qpBgStars||[];
   qpStarSpeed+=(_qpStarSpeedTgt-qpStarSpeed)*(1-Math.exp(-dt/160));
   const flow=_qpDropFlowStep();
   const dropOn=_qpDropMode;
   // 流れを符号付きで平滑化（+で下方向）。drop mode の上昇⇔降下の反転をなめらかにする
   _qpStarFlow+=((dropOn?flow:0)-_qpStarFlow)*(1-Math.exp(-dt/200));
-  const vel=dropOn?(180*_qpStarFlow):(10+qpStarSpeed*300);
+  const vel=dropOn?(90*_qpStarFlow):(3+qpStarSpeed*65); // 星はさらに奥（ゆっくり・小さい）
   const move=vel*(dt/1000);
   const bw=_qpMainBW(host), bh=_qpMainBH(host);
-  const cx=host.mainBX+bw/2;
+  const cx=_qpMainCenterX(host);
   const below=host.mainBY+bh;
   for(const s of stars){
     s.y+=move*s.z + qpStarDrop*(dt/1000);
     if(vel<0){ if(s.y<-4){s.y=host.H+4;s.x=Math.random()*host.W;} }
     else if(vel>0&&s.y>host.H+4){s.y=-4;s.x=Math.random()*host.W;}
     s.tw+=dt*0.0018;
-    const a=Math.max(0.08,0.3+0.3*Math.sin(s.tw)+0.2*s.z);
-    g.beginFill(s.col,a);g.drawCircle(s.x,s.y,Math.max(1.3,s.s));g.endFill();
+    if(starAlpha>0.01){
+      const a=Math.max(0.08,0.3+0.3*Math.sin(s.tw)+0.2*s.z)*starAlpha;
+      g.beginFill(s.col,a);g.drawCircle(s.x,s.y,Math.max(0.4,s.s));g.endFill();
+    }
   }
   if(stars.length)qpStarDrop*=Math.exp(-dt/4000);
   if(stars.length){
     g.beginFill(0x0a0f1e,0.6);
     g.drawRect(cx-bw/2-20,below-2,bw+40,4);
     g.endFill();
+  }
+  // ── 1650m超（星ゾーン）: 白い薄い綿が上から降ってくる（加速度の影響を受ける） ──
+  const cottonM=(typeof qpMyDisplayM==='number')?qpMyDisplayM:(qpMyLastServerM||0);
+  const cottonOn=cottonM>=QP_BG_TOP_M;
+  if(cottonOn||host._qpCottonParticles&&host._qpCottonParticles.length){
+    if(!host._qpCottonTex){ host._qpCottonTex=qpCottonTextureMake(); host._qpCottonParticles=[]; host._qpCottonAcc=0; }
+    if(cottonOn){
+      host._qpCottonAcc+=dt;
+      const COTTON_SPAWN=80; // 綿は2倍の数で継続的に降る
+      while(host._qpCottonAcc>COTTON_SPAWN){
+        host._qpCottonAcc-=COTTON_SPAWN;
+        if(host._qpCottonParticles.length>120)break;
+        let sp=host._qpCottonPool&&host._qpCottonPool.pop();
+        if(!sp){ sp=new PIXI.Sprite(host._qpCottonTex); sp.anchor.set(0.5); }
+        sp.visible=true;
+        host.bgLayer.addChild(sp);
+        host._qpCottonParticles.push({
+          sp,x:Math.random()*host.W,y:-70-Math.random()*60,
+          spd:22+Math.random()*34,
+          drift:(Math.random()*2-1)*0.05, // 荒めの横揺れ
+          base:120+Math.random()*160, // 綿のサイズ2倍
+          rot:(Math.random()*2-1)*0.9,
+          rotV:(Math.random()*2-1)*0.0012,
+          wob:Math.random()*Math.PI*2,
+          a:0.16+Math.random()*0.14
+        });
+      }
+    }
+    const parts=host._qpCottonParticles;
+    for(let i=parts.length-1;i>=0;i--){
+      const p=parts[i];
+      // 自身の落下速度＋背景の流れ（クライム速度＝加速度の影響）
+      p.y+=(p.spd)*(dt/1000)+move*2.75; // 加速度の影響5倍
+      p.wob+=dt*0.005;
+      p.x+=p.drift*dt+Math.sin(p.wob)*0.05*dt*0.06;
+      p.rot+=p.rotV*dt;
+      if(p.y>host.H+90){ p.sp.visible=false; if(host._qpCottonPool)host._qpCottonPool.push(p.sp); parts.splice(i,1); continue; }
+      p.sp.x=p.x;p.sp.y=p.y;p.sp.rotation=p.rot;
+      p.sp.alpha=p.a*starAlpha;
+      p.sp.scale.set(p.base/128);
+    }
   }
 }
 function qpRecycleSteamFor(host,p){
@@ -1536,7 +2087,7 @@ function qpRecycleSteamFor(host,p){
 function qpRiseUpdateFor(host,dt){
   if(!host._qpSteamTex)return;
   const bw=_qpMainBW(host), bh=_qpMainBH(host);
-  const cx=host.mainBX+bw/2;
+  const cx=_qpMainCenterX(host);
   const below=host.mainBY+bh;
   host._qpRiseAcc=(host._qpRiseAcc||0)+dt;
   const halfW=bw/2;
@@ -1550,7 +2101,7 @@ function qpRiseUpdateFor(host,dt){
   if(_qpSteamBoost>0.001)_qpSteamBoost*=Math.exp(-dt/900);
   else _qpSteamBoost=0;
   const sb=_qpSteamBoost||0;
-  const spawnMs=400-cs*380;
+  const spawnMs=300-cs*280;
   const _qlv=(typeof qpMyLevel!=='undefined')?qpMyLevel:1;
   if(_qlv!==_qpSteamColLv){_qpSteamColLv=_qlv;_qpSteamColVal=parseInt(((typeof qpLevelColor2==='function'&&qpLevelColor2(_qlv))||'#06d6a0').slice(1),16)||0x06d6a0;}
   const col=_qpSteamColVal;
@@ -1561,7 +2112,7 @@ function qpRiseUpdateFor(host,dt){
     host._qpRiseAcc=0;
     const baseN=2;
     // climb speed が速いほど一度に湧く量も増やす（最小速度では 0.4秒に2個ほど）
-    const n=baseN+Math.round(cs*(settings.quality==='minimum'?6:12));
+    const n=baseN+2+Math.round(cs*(settings.quality==='minimum'?10:20));
     for(let k=0;k<n;k++){
       let sp=host._qpSteamPool&&host._qpSteamPool.pop();
       if(!sp){sp=new PIXI.Sprite(host._qpSteamTex);sp.anchor.set(0.5);}
@@ -1613,6 +2164,8 @@ function qpRiseUpdateFor(host,dt){
     }
     p.y+=p.vy*dt;
     p.x+=p.vx*dt;
+    // m加速度の影響: 登りが速いほど湯気も下に置いていかれる（星・綿と同じ流れ）
+    p.y+=(dropOn?(180*_qpStarFlow):(10+(qpStarSpeed||0)*300))*(dt/1000);
     if(p.rising){
       // 上昇中は途中で消えず、画面外に出てから消える
       if(p.y<-26||p.y>host.H+26){qpRecycleSteamFor(host,p);parts.splice(i,1);continue;}
@@ -1641,6 +2194,79 @@ function qpRiseUpdateFor(host,dt){
       qpRecycleSteamFor(host,p);parts.splice(i,1);
     }
   }
+  // LEADER演出（m100突破の炎・煙パーティクル）
+  qpLeaderFxUpdateFor(host,dt);
+}
+
+function qpLeaderFxUpdateFor(host,dt){
+  const now=performance.now();
+  const active=now<_qpLeaderUntil;
+  if(!host._qpLeaderInit){
+    // 細粒テクスチャ（盤面の裏=bgLayerへ出す）
+    host._qpLeaderTex=qpFineGrainTextureMake();
+    host._qpLeaderParticles=[]; host._qpLeaderPool=[]; host._qpLeaderAcc=0;
+    host._qpLeaderInit=true;
+  }
+  if(!active&&!(host._qpLeaderParticles&&host._qpLeaderParticles.length))return;
+  const dropOn=typeof _qpDropMode!=='undefined'&&_qpDropMode;
+  const bw=_qpMainBW(host),bh=_qpMainBH(host);
+  const cx=_qpMainCenterX(host),bx=cx-bw/2,by=host.mainBY||0,below=by+bh;
+  const ccx=bx+bw/2, ccy=by+bh/2;
+  // 10秒間はずっと出続ける（基本レート固定・強度半分）
+  const rateMul=2.6;
+  host._qpLeaderAcc=(host._qpLeaderAcc||0)+dt*rateMul;
+  const SPAWN_MS=14;
+  while(active&&host._qpLeaderAcc>SPAWN_MS){
+    host._qpLeaderAcc-=SPAWN_MS;
+    if(host._qpLeaderParticles.length>240)break;
+    // 盤面の枠から四方向へ噴射（下・上・左・右の辺から外向き）
+    const side=Math.floor(Math.random()*4);
+    let x,y,vx0,vy0;
+    const jet=(0.22+Math.random()*0.26)*0.7; // 噴射速度0.7倍
+    if(side===0){ x=bx+Math.random()*bw; y=below; vx0=(Math.random()*2-1)*0.03; vy0=jet; }
+    else if(side===1){ x=bx+Math.random()*bw; y=by; vx0=(Math.random()*2-1)*0.03; vy0=-jet; }
+    else if(side===2){ x=bx; y=by+Math.random()*bh; vx0=-jet; vy0=(Math.random()*2-1)*0.03; }
+    else { x=bx+bw; y=by+Math.random()*bh; vx0=jet; vy0=(Math.random()*2-1)*0.03; }
+    let sp=host._qpLeaderPool&&host._qpLeaderPool.pop();
+    if(!sp){ sp=new PIXI.Sprite(host._qpLeaderTex); sp.anchor.set(0.5); }
+    sp.visible=true; // プール再利用時は必ず可視化（初回以降も放出され続ける）
+    host.bgLayer.addChild(sp);
+    host._qpLeaderParticles.push({
+      sp,x,y,
+      vx:vx0,
+      vy:vy0,
+      life:1,
+      decay:1/1100,
+      damp:1/520, // 噴出後の減速
+      base:(9+Math.random()*17)*1.5, // 粒子の大きさ1.5倍
+      rot:(Math.random()*2-1)*0.5,
+      rotV:(Math.random()*2-1)*0.001,
+      wob:Math.random()*Math.PI*2
+    });
+  }
+  const parts=host._qpLeaderParticles;
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];
+    p.life-=p.decay*dt;
+    if(p.life<=0){ p.sp.visible=false; if(host._qpLeaderPool)host._qpLeaderPool.push(p.sp); parts.splice(i,1); continue; }
+    p.wob+=dt*0.004;
+    // 噴出減速: 初速に比べて徐々に遅くなる
+    const dmp=Math.exp(-p.damp*dt);
+    p.vx*=dmp; p.vy=p.vy*dmp+0.012*(1-dmp); // 減速しつつわずかに上昇へ
+    p.x+=(p.vx+Math.sin(p.wob)*0.02)*dt;
+    p.y+=p.vy*dt;
+    // m加速度の影響: 登りが速いほど噴き出した湯気が下に置いていかれる（背景の星と同じ流れ）
+    const flow=dropOn?(180*_qpStarFlow):(10+(qpStarSpeed||0)*300);
+    p.y+=flow*(dt/1000);
+    p.rot+=p.rotV*dt;
+    p.sp.x=p.x;p.sp.y=p.y;p.sp.rotation=p.rot;
+    // 黄→オレンジ→赤へ色が変わる細かい粒（湯気の柔らかさ）
+    const t=1-p.life;
+    const gC=Math.round(226-160*t), bC=Math.round(60-30*t);
+    p.sp.tint=(255<<16)|(gC<<8)|bC;
+    p.sp.alpha=Math.min(0.7,p.life*0.85);
+    p.sp.scale.set((p.base/32)*(0.6+0.5*(1-p.life)));
+  }
 }
 
 // ── リーダーボード ──────────────────────────────────────────────
@@ -1663,29 +2289,133 @@ function qpMissionPanelSync(){
   const partner=partnerId&&qpPlayerMap[partnerId];
   const partnerMission=partner?partner.mission:null;
   const isPartnerDead=partner&&!partner.alive;
+  const selfDead=!!(qpPlayerMap[socket.id]&&!qpPlayerMap[socket.id].alive);
   if(!myMission && !partnerMission){el.style.display='none';return;}
   const text=el.querySelector('#qp-mission-panel-text');
+  // 盤面上のチェーン表示（qpMissionChainSync）と同じミッションはパネルに2重表示しない
+  const chainActive=!!(typeof renderer!=='undefined'&&renderer&&quickPlayMode);
+  const myHasSlots=!!(myMission&&Array.isArray(myMission.slots)&&myMission.slots.length);
+  const pHasSlots=!!(partnerMission&&Array.isArray(partnerMission.slots)&&partnerMission.slots.length);
+  const chainSelfShowsPartnerMission=selfDead&&pHasSlots&&chainActive;
+  const chainPartnerShowsMyMission=isPartnerDead&&myHasSlots&&chainActive;
   const sections=[];
-  if(myMission){
-    const lines=Array.isArray(myMission.slots)
-      ? myMission.slots.map(s=>`${s.done?'✅':'□'} ${s.rank||''} ${s.text||''}`)
-      : [`${myMission.goal||''}`];
-    sections.push(`YOU Lv.${myMission.level||1}  ${myMission.progress||''}${myMission.completed?'  ✅達成':''}\n${lines.join('\n')}`);
-  }
-  // パートナーのミッションは相方が死んでいる時のみ表示（こちらがクリアすべき内容を知るため）
-  if(partnerMission && isPartnerDead){
-    const lines=Array.isArray(partnerMission.slots)
-      ? partnerMission.slots.map(s=>`${s.done?'✅':'□'} ${s.rank||''} ${s.text||''}`)
-      : [`${partnerMission.goal||''}`];
-    sections.push(`PARTNER Lv.${partnerMission.level||1}  ${partnerMission.progress||''}${partnerMission.completed?'  ✅達成':''}\n${lines.join('\n')}`);
-  }
+  if(myMission && !selfDead && !chainPartnerShowsMyMission)sections.push({label:'YOU',m:myMission});
+  // 死亡時は相方が持つ復活用ミッションを表示（盤面チェーン非表示時のみ）
+  if(partnerMission && selfDead && !chainSelfShowsPartnerMission)sections.push({label:'PARTNER',m:partnerMission});
   if(sections.length===0){el.style.display='none';return;}
-  const value=sections.join('\n---\n');
-  if(text&&text.textContent!==value)text.textContent=value;
+  const sig=sections.map(({label,m})=>`${label}|${m.level||1}|${m.progress||''}|${m.completed?'1':'0'}|${(m.slots||[]).map(s=>`${s.id}:${s.done?1:0}`).join(',')}|${m.goal||''}`).join('||');
+  if(text&&text.__sig!==sig){
+    text.__sig=sig;
+    text.textContent='';
+    sections.forEach(({label,m},idx)=>{
+      if(idx>0){const sep=document.createElement('div');sep.textContent='---';text.appendChild(sep);}
+      const header=document.createElement('div');
+      header.textContent=`${label} Lv.${m.level||1}  ${m.progress||''}${m.completed?'  ✅達成':''}`;
+      text.appendChild(header);
+      if(Array.isArray(m.slots)&&m.slots.length){
+        m.slots.forEach(s=>{
+          const row=document.createElement('div');
+          row.className='qp-mission-row';
+          if(s.id)row.dataset.missionSlot=s.id;
+          row.textContent=`${s.done?'✅':'□'} ${s.rank||''} ${s.text||''}`;
+          text.appendChild(row);
+        });
+      }else{
+        const row=document.createElement('div');row.textContent=`${m.goal||''}`;text.appendChild(row);
+      }
+    });
+  }
   el.style.display='flex';
 }
+function qpMissionFlash(index,mission){
+  const src=mission||qpMyMission;
+  const slot=src&&src.slots&&src.slots[index];
+  if(!slot||!slot.id||typeof document==='undefined')return;
+  const sels=[`.qp-mission-row[data-mission-slot="${slot.id}"]`,`.qp-chain-line[data-mission-slot="${slot.id}"]`];
+  const hud=document.getElementById('qp-hud-mission');
+  if(hud&&hud.dataset.missionSlot===slot.id)sels.push('#qp-hud-mission');
+  const nodes=[];
+  sels.forEach(sel=>document.querySelectorAll(sel).forEach(n=>nodes.push(n)));
+  nodes.forEach(node=>{
+    node.classList.remove('qp-mission-flash');
+    void node.offsetWidth;
+    node.classList.add('qp-mission-flash');
+    setTimeout(()=>node.classList.remove('qp-mission-flash'),340);
+  });
+}
+function qpMissionChainSync(){
+  const pc=document.getElementById('pixi-container');
+  const hide=(key)=>{const el=document.getElementById('qp-mission-chain-'+key);if(el)el.style.display='none';};
+  if(!pc||!renderer||!quickPlayMode){hide('self');hide('partner');return;}
+  const sc=renderer._uiScale||1;
+  const selfRect={x:renderer.mainBX||0,y:renderer.mainBY||0,w:renderer.mainBW||BOARD_W*sc,h:renderer.mainBH||BOARD_H*sc};
+  const partnerIds=[qpDuoPartnerId,renderer._duoPartnerId,renderer._duoCompId].filter(Boolean);
+  let pd=null;
+  for(const pid of partnerIds){if(renderer.opBoardData&&renderer.opBoardData[pid]){pd=renderer.opBoardData[pid];break;}}
+  let partnerRect=null;
+  if(pd&&pd.cont){
+    const psc=pd.cont.scale.x||1;
+    partnerRect={x:pd.cont.x,y:pd.cont.y,w:(pd.boardW||BOARD_W)*psc,h:(pd.boardH||BOARD_H)*psc};
+  } else if(renderer._featRX!==undefined){
+    partnerRect={x:renderer._featRX,y:renderer._featBY,w:BOARD_W*sc,h:BOARD_H*sc};
+  }
+  const myState=qpPlayerMap[socket.id];
+  const partnerState=qpDuoPartnerId?qpPlayerMap[qpDuoPartnerId]:null;
+  const myMission=myState&&myState.mission;
+  const partnerMission=partnerState&&partnerState.mission;
+  const selfDead=!!(myState&&!myState.alive);
+  const partnerDead=!!(partnerState&&!partnerState.alive);
+  const entries=[
+    {key:'self',st:myState,mission:selfDead?partnerMission:myMission,rect:selfRect},
+    {key:'partner',st:partnerState,mission:partnerDead?myMission:null,rect:partnerRect}
+  ];
+  // チェーン表示状態（HUD行・パネルの重複防止に使用）
+  _qpChainShowingPartner=!!(partnerState&&!partnerState.alive&&myMission&&Array.isArray(myMission.slots)&&myMission.slots.length);
+  _qpChainShowingSelf=!!(myState&&!myState.alive&&partnerMission&&Array.isArray(partnerMission.slots)&&partnerMission.slots.length);
+  for(const entry of entries){
+    const m=entry.mission;
+    const slots=m&&Array.isArray(m.slots)?m.slots:null;
+    if(!entry.st||entry.st.alive||!slots||!slots.length||!entry.rect){hide(entry.key);continue;}
+    const id='qp-mission-chain-'+entry.key;
+    let el=document.getElementById(id);
+    if(!el){
+      el=document.createElement('div');el.id=id;el.className='qp-mission-chain-overlay';pc.appendChild(el);
+    }
+    if(el.parentNode!==pc)pc.appendChild(el);
+    el.style.left=Math.round(entry.rect.x)+'px';
+    el.style.top=Math.round(entry.rect.y)+'px';
+    el.style.width=Math.round(entry.rect.w)+'px';
+    el.style.height=Math.round(entry.rect.h)+'px';
+    el.style.fontSize=Math.max(10,Math.min(18,entry.rect.w/11))+'px';
+    const sig=slots.map(s=>`${s.done?1:0}:${s.text||''}`).join('|');
+    if(el.__sig!==sig){
+      el.textContent='';
+      for(let i=0;i<slots.length;i++){
+        const s=slots[i];
+        const line=document.createElement('div');line.className='qp-chain-line';
+        if(s.id)line.dataset.missionSlot=s.id;
+        const icon=document.createElement('span');
+        icon.className='qp-chain-icon'+(s.done?' broken':'');
+        icon.textContent=s.done?'⛓️‍💥':'⛓';
+        const txt=document.createElement('span');txt.textContent=s.text||'';
+        line.appendChild(icon);line.appendChild(txt);el.appendChild(line);
+      }
+      el.__done=slots.map(s=>!!s.done);
+      el.__sig=sig;
+    }
+    el.style.display='flex';
+  }
+}
 let qpMissionRuntime=null;
+let _qpChainShowingPartner=false;
+let _qpChainShowingSelf=false;
 let _qpMissionLastTick=0;
+function qpResetMissionRuntime(){
+  qpMissionRuntime=null;
+  _qpMissionLastTick=0;
+  const panel=document.getElementById('qp-mission-panel-text');
+  if(panel)panel.__sig='';
+}
 function qpMissionGetDef(id){
   if(typeof MISSION_DEFS==='undefined'||!Array.isArray(MISSION_DEFS))return null;
   return MISSION_DEFS.find(d=>d.id===id)||null;
@@ -1696,7 +2426,13 @@ function qpMissionRuntimeFor(m){
   if(!qpMissionRuntime||qpMissionRuntime.sig!==sig){
     qpMissionRuntime={sig,slots:m.slots.map(s=>({n:0,done:!!s.done,set:[],last:null,time:0,flag:false}))};
   }
-  m.slots.forEach((s,i)=>{if(qpMissionRuntime.slots[i]&&s.done)qpMissionRuntime.slots[i].done=true;});
+  m.slots.forEach((s,i)=>{
+    const st=qpMissionRuntime.slots[i];if(!st)return;
+    if(!!s.done!==!!st.done){
+      if(!s.done){st.n=0;st.set=[];st.last=null;st.time=0;st.flag=false;}
+      st.done=!!s.done;
+    }
+  });
   return qpMissionRuntime;
 }
 function qpMissionMarkDone(i,slot){
@@ -1709,6 +2445,7 @@ function qpMissionMarkDone(i,slot){
     qpMyMission.progress=`${done}/${qpMyMission.slots.length}`;
   }
   qpMissionPanelSync();
+  qpMissionFlash(i,qpMyMission);
   socket.emit('qp_mission_done',{slot:i,id:slot.id});
 }
 function qpMissionApply(def,s,e){
@@ -1718,37 +2455,43 @@ function qpMissionApply(def,s,e){
   const clear=e.type==='clear';
   const place=e.type==='place';
   const cnt=e.count||0;
+  const firstClear=clear&&(e.ren||0)<=1;
+  const noClearPlace=place&&(e.linesCleared||0)===0;
+  const spinPieces=def.spinPieces||p;
   switch(def.kind){
-    case 'combo': if(clear&&(e.ren||0)>=t)s.n=t; break;
+    case 'combo': if(clear)s.n=Math.max(s.n,Math.min(t,e.ren||0));else if(noClearPlace)s.n=0; break;
     case 'clearSize': if(clear&&cnt===def.size)s.n++; break;
     case 'lines': if(clear)s.n+=cnt; break;
     case 'clearWithPiece': if(clear&&cnt===def.size&&p.includes(e.pieceType))s.n++; break;
     case 'linesWithHeldPiece': if(clear&&p.includes(e.holdPiece))s.n+=cnt; break;
     case 'hold': if(e.type==='hold')s.n++; break;
     case 'rotate': if(e.type==='rotate')s.n++; break;
-    case 'consecutiveClearSize': if(clear)s.n=(cnt===def.size)?s.n+1:0; break;
+    case 'consecutiveClearSize': if(clear)s.n=(cnt===def.size)?s.n+1:0;else if(noClearPlace)s.n=0; break;
     case 'spin': if(place&&spin)s.n++; break;
-    case 'spinClear': if(clear&&spin&&p.includes(e.pieceType)&&cnt===def.size)s.n++; break;
-    case 'spinClearPieces': if(clear&&spin&&p.includes(e.pieceType))s.n++; break;
+    case 'spinClear': if(clear&&spin&&spinPieces.includes(e.pieceType)&&cnt===def.size)s.n++; break;
+    case 'spinClearPieces': if(place&&spin&&spinPieces.includes(e.pieceType))s.n++; break;
     case 'linesWithPiece': if(clear&&p.includes(e.pieceType)&&(!def.horizontal||(e.rotation||0)%2===0))s.n+=cnt; break;
     case 'attack': if(clear)s.n+=(e.attack||0); break;
     case 'place': if(place)s.n++; break;
     case 'placeConsecutive': if(place)s.n=p.includes(e.pieceType)?s.n+1:0; break;
     case 'placeCcwOnly': if(place)s.n=e.ccwOnly?s.n+1:0; break;
-    case 'singleNoCombo': if(clear)s.n=(cnt===1&&(e.ren||0)===0)?s.n+1:0; break;
+    case 'singleNoCombo': if(clear)s.n=(cnt===1&&firstClear)?s.n+1:0; break;
     case 'placeNoMoveRotate': if(place)s.n=(!e.moved&&!e.rotated)?s.n+1:0; break;
     case 'placeNoClear': if(place)s.n=(e.linesCleared||0)===0?s.n+1:0; break;
     case 'clearUpper': if(clear&&cnt===def.size&&(e.lockY||0)<HIDDEN+ROWS/2)s.n++; break;
     case 'clearSizeCombo': if(clear&&cnt===def.size&&(e.ren||0)>=def.minCombo)s.n++; break;
-    case 'consecutiveClearPiece': if(clear)s.n=(cnt===def.size&&p.includes(e.pieceType))?s.n+1:0; break;
+    case 'consecutiveClearPiece': if(clear)s.n=(cnt===def.size&&p.includes(e.pieceType))?s.n+1:0;else if(noClearPlace)s.n=0; break;
     case 'comboNoHold': {
       const ren=(typeof gameState!=='undefined'&&gameState)?gameState.ren:0;
-      if(e.type==='hold'&&ren>0)s.flag=true;
-      if(clear){if((e.ren||0)>=t&&!s.flag)s.n=t;if((e.ren||0)===0)s.flag=false;}
+      if(clear){
+        if(firstClear)s.flag=false;
+        if(!s.flag)s.n=Math.max(s.n,Math.min(t,e.ren||0));
+      }else if(e.type==='hold'&&ren>0)s.flag=true;
+      else if(noClearPlace){s.n=0;s.flag=false;}
       break;
     }
     case 'spinNoClear': if(place&&spin&&(e.linesCleared||0)===0)s.n++; break;
-    case 'b2b': if(clear&&(e.b2bCount||0)>=t)s.n=t; break;
+    case 'b2b': if(clear)s.n=Math.min(t,Math.max(0,e.b2bCount||0)); break;
     case 'quadDistinctColumns': if(clear&&cnt===4){if(!s.set.includes(e.lockX))s.set.push(e.lockX);s.n=s.set.length;} break;
     case 'holdConsecutive': if(e.type==='hold')s.n++; else if(place&&!e.holdUsed)s.n=0; break;
     case 'placeNoHold': if(place)s.n=e.holdUsed?0:s.n+1; break;
@@ -1756,22 +2499,22 @@ function qpMissionApply(def,s,e){
     case 'stackTopTime': if(e.type==='tick'){s.time=(e.topRow<=HIDDEN+2)?s.time+(e.dt||0):0;s.n=Math.floor(s.time);} break;
     case 'linesNoPieces': if(clear&&!p.includes(e.pieceType))s.n+=cnt; break;
     case 'spinMini': if(clear&&spin&&e.isMini)s.n++; break;
-    case 'samePieceDoubles': if(clear){if(cnt===2){if(s.last===e.pieceType)s.n++;else{s.last=e.pieceType;s.n=1;}}else s.n=0;} break;
+    case 'samePieceDoubles': if(clear){if(cnt===2){if(s.last===e.pieceType)s.n++;else{s.last=e.pieceType;s.n=1;}}else s.n=0;}else if(noClearPlace)s.n=0; break;
     case 'garbageSpin': if(clear&&spin&&p.includes(e.pieceType)&&(e.garbageCleared||0)>0)s.n=t; break;
     case 'placeColumn': if(place&&p.includes(e.pieceType)&&e.x===def.column)s.n++; break;
-    case 'spinsInCombo': if(clear)s.n=spin?s.n+1:0; break;
+    case 'spinsInCombo': if(clear){if(firstClear)s.n=0;if(spin)s.n++;}else if(noClearPlace)s.n=0; break;
     case 'singleNoMoveRotate': if(clear&&cnt===1&&p.includes(e.pieceType)&&!e.moved&&!e.rotated)s.n=t; break;
     case 'placeNoDas': if(place)s.n=e.dasHeld?s.n+1:0; break;
     case 'spinDistinctPieces': if(clear&&spin&&!s.set.includes(e.pieceType)){s.set.push(e.pieceType);s.n=s.set.length;} break;
-    case 'singlePure': if(clear)s.n=(cnt===1&&(e.ren||0)===0)?s.n+1:0; else if(e.type==='hold')s.n=0; break;
+    case 'singlePure': if(clear)s.n=(cnt===1&&firstClear)?s.n+1:0; else if(e.type==='hold')s.n=0; break;
     case 'noGarbageTime': if(e.type==='tick'){s.time=(e.garbageLines||0)===0?s.time+(e.dt||0):0;s.n=Math.floor(s.time);} break;
-    case 'noCancelTime': if(e.type==='tick'){if(e.cancelled)s.time=0;else s.time+=(e.dt||0);s.n=Math.floor(s.time);} break;
+    case 'noCancelTime': if(e.type==='tick'){s.time+=(e.dt||0);s.n=Math.floor(s.time);}else if(clear&&(e.cancelled||0)>0){s.time=0;s.n=0;} break;
     case 'tSpinUpDouble': if(clear&&spin&&e.pieceType==='T'&&cnt===2&&(e.rotation||0)===0)s.n=t; break;
     case 'clearNoMoveRotate': if(clear&&cnt===def.size&&p.includes(e.pieceType)&&!e.moved&&!e.rotated)s.n=t; break;
     case 'placeNoRotate': if(place)s.n=(p.includes(e.pieceType)&&!e.rotated)?s.n+1:0; break;
-    case 'tSpinDoubleCombo': if(clear&&spin&&e.pieceType==='T'&&cnt===2&&(e.ren||0)>=2)s.n=t; break;
-    case 'consecutiveSpinClear': if(clear)s.n=(spin&&p.includes(e.pieceType)&&cnt===def.size)?s.n+1:0; break;
-    case 'colorClear': if(clear&&e.allClear)s.n=t; break;
+    case 'tSpinDoubleCombo': if(clear&&spin&&e.pieceType==='T'&&cnt===2)s.n=Math.max(s.n,Math.min(t,e.ren||0));else if(noClearPlace)s.n=0; break;
+    case 'consecutiveSpinClear': if(clear)s.n=(spin&&p.includes(e.pieceType)&&cnt===def.size)?s.n+1:0;else if(noClearPlace)s.n=0; break;
+    case 'colorClear': if(clear&&e.colorClear)s.n=t; break;
     case 'tSpinCentered': if(clear&&spin&&e.pieceType==='T'&&(cnt===2||cnt===3)&&(e.lockX===0||e.lockX===getGameCols()-1))s.n=t; break;
   }
   return (def.kind==='stackTopTime'||def.kind==='noGarbageTime'||def.kind==='noCancelTime')?s.time>=t:s.n>=t;
@@ -1783,7 +2526,9 @@ function qpMissionEvent(ev){
   for(let i=0;i<m.slots.length;i++){
     const st=rt.slots[i];if(!st||st.done)continue;
     const def=qpMissionGetDef(m.slots[i].id);if(!def)continue;
+    const beforeN=st.n,beforeTime=st.time;
     if(qpMissionApply(def,st,ev))qpMissionMarkDone(i,m.slots[i]);
+    else if(def.kind!=='stackTopTime'&&def.kind!=='noGarbageTime'&&def.kind!=='noCancelTime'&&(st.n>beforeN||st.time>beforeTime))qpMissionFlash(i,m);
   }
 }
 function _qpMissionTick(){
@@ -1819,7 +2564,7 @@ function qpRenderLeaderboard(){
       <div class="qp-m" style="color:${p.color||'#fff'}">${qpFmtM(p.m)}</div>
       <div class="qp-climb" style="color:${p.color||'#fff'}">Lv.${p.level||1}</div>
       <div class="qp-mission" title="${esc(p.mission?`Lv.${p.mission.level||1} ${p.mission.goal||''} ${p.mission.progress||''}`:'')}">${p.mission?`M${p.mission.level||1}`:''}</div>
-      <div class="qp-name">${esc(p.name)}</div>
+      <div class="qp-name">${rankedMode&&p.rank?`[${esc(p.rank)}] `:''}${esc(p.name)}</div>
       ${badge}
     </div>`;
   }).join('');
@@ -1831,7 +2576,7 @@ function qpSelect(id){
   qpSelectedId=id;
   const nm=document.getElementById('qp-preview-name');
   const st=qpPlayerMap[id];
-  if(nm)nm.textContent=(st.name||'---')+'   |   m '+qpFmtM(st.m)+'   Lv.'+(st.level||1)+qpMissionLabel(st);
+  if(nm)nm.textContent=(rankedMode&&st.rank?`[${st.rank}] `: '')+(st.name||'---')+'   |   m '+qpFmtM(st.m)+'   Lv.'+(st.level||1)+qpMissionLabel(st);
   qpDrawPreview(id);
 }
 function qpDrawPreview(id){
@@ -1957,13 +2702,13 @@ function qpSelectCurrentPlayer(){
 
 // ── HUD（試合中のクライム表示） ──────────────────────────────────
 function qpMatchReset(){
-  qpMyDisplayM=0;qpMyLastServerM=0;qpMyLevel=1;qpMyXp=0;qpMyTargetedBy=0;qpLastGainSeen=0;qpLastClearGain=0;qpMyPenaltyMult=0;
-  _qpHardDuoEvent=null;
-  if(gameState)gameState._hardDuoBottomGarbage=null;
+  qpMyDisplayM=0;qpMyLastServerM=0;qpMyLevel=1;qpMyXp=0;qpMyTargetedBy=0;qpLastGainSeen=0;qpLastClearGain=0;qpLastPartnerClearGain=0;qpMyPenaltyMult=0;
+  if(gameState){gameState._hardDuoBottomGarbage=null;gameState._qpPermanentGarbage=0;}
   qpStarSpeed=0.05;
   _qpStarSpeedTgt=0.05;
   _qpStarFlow=0;
   _qpLastLocalClearMs=0;
+  _qpLeaderUntil=0;
   qpWarnUntil=0;qpWarnLines=0;
   _qpRankSig='';
   // drop mode: 次の試合は y加速度 からやり直す（背景の流れも中立に戻す）
@@ -1974,16 +2719,130 @@ function qpMatchReset(){
   const rk=document.getElementById('qp-rank');
   if(rk)rk.style.display='none';
 }
+let _qpGainEl=null,_qpGainVal=0,_qpGainTimer=null,_qpGainAt=0,_qpGainBlink=null;
+// m表示の数字：ラインを送るといきなり出現し、mの数字の場所に吸い込まれる。
+// 1秒以内の送信は加算され（吸い込み中の数字は元の場所に戻って出し直し）、0.05秒ごとに白と現在のclimb speedの色が点滅する。
 function qpPushGain(n){
-  const cont=document.getElementById('qp-hud-gain');if(!cont)return;
-  const el=document.createElement('div');
-  el.className='qp-gain-pop';
-  el.textContent='+'+qpFmtM(n);
-  cont.appendChild(el);
-  setTimeout(()=>{if(el.parentNode)el.parentNode.removeChild(el);},1150);
-  while(cont.childElementCount>4)cont.firstChild.remove();
+  const mEl=document.getElementById('qp-hud-m');
+  if(!mEl)return;
+  const now=performance.now();
+  if(!_qpGainEl||_qpGainEl.parentNode!==document.body||now-_qpGainAt>1000){
+    if(_qpGainEl&&_qpGainEl.parentNode)_qpGainEl.parentNode.removeChild(_qpGainEl);
+    _qpGainEl=document.createElement('div');
+    _qpGainEl.className='qp-gain-pop';
+    document.body.appendChild(_qpGainEl);
+    _qpGainVal=0;
+    _qpGainPlace();
+  }
+  _qpGainVal+=n;
+  _qpGainAt=now;
+  _qpGainEl.textContent='+'+qpFmtM(_qpGainVal);
+  _qpGainPlace();
+  const scale=Math.min(3,1+Math.log10(Math.max(1,_qpGainVal))*0.9);
+  _qpGainEl.style.fontSize=(1.1*scale)+'rem';
+  // 吸い込み中の数字を元の場所へ戻し、吸収アニメーションを最初からやり直す
+  _qpGainEl.style.transform='translate(-50%,-170%) scale(1)';
+  _qpGainEl.style.animation='none';
+  void _qpGainEl.offsetWidth;
+  _qpGainEl.style.animation='';
+  _qpGainBlinkStart();
+  if(_qpGainTimer)clearTimeout(_qpGainTimer);
+  _qpGainTimer=setTimeout(()=>{
+    _qpGainTimer=null;
+    _qpGainBlinkStop();
+    if(_qpGainEl&&_qpGainEl.parentNode)_qpGainEl.parentNode.removeChild(_qpGainEl);
+    _qpGainEl=null;_qpGainVal=0;
+  },1000);
 }
-// 累計30ラインのmボーナスが出た瞬間に「bonus!」を表示
+function _qpGainPlace(){
+  const mEl=document.getElementById('qp-hud-m');
+  if(!mEl||!_qpGainEl)return;
+  const r=mEl.getBoundingClientRect();
+  _qpGainEl.style.position='fixed';
+  _qpGainEl.style.left=(r.left+r.width/2)+'px';
+  _qpGainEl.style.top=(r.top+r.height*0.5)+'px';
+}
+// climb speedの色に白を多めに混ぜる
+function _qpMixWhite(hex,ratio){
+  const m=/^#?([0-9a-f]{6})$/i.exec(hex||'');
+  if(!m)return hex;
+  const n=parseInt(m[1],16);
+  let r=(n>>16)&255,g=(n>>8)&255,b=n&255;
+  r=Math.round(r+(255-r)*ratio);
+  g=Math.round(g+(255-g)*ratio);
+  b=Math.round(b+(255-b)*ratio);
+  return '#'+((1<<24)+(r<<16)+(g<<8)+b).toString(16).slice(1);
+}
+function _qpGainBlinkStart(){
+  _qpGainBlinkStop();
+  if(!_qpGainEl)return;
+  let on=true;
+  const apply=()=>{
+    if(!_qpGainEl)return;
+    const white=(qpMyLevel>=11)?'#e8e8e8':'#ffffff';
+    const lc=(typeof qpLevelColor2==='function')?qpLevelColor2(qpMyLevel):'#7ef7c0';
+    _qpGainEl.style.color=on?white:_qpMixWhite(lc,0.7);
+  };
+  apply();
+  _qpGainBlink=setInterval(()=>{on=!on;apply();},50);
+}
+function _qpGainBlinkStop(){
+  if(_qpGainBlink){clearInterval(_qpGainBlink);_qpGainBlink=null;}
+}
+const _qpDuoGain={el:{me:null,partner:null},val:{me:0,partner:0},timer:{me:null,partner:null},blink:{me:null,partner:null},at:{me:0,partner:0}};
+function qpDuoGainActive(){
+  return !!(typeof quickPlayMode!=='undefined'&&quickPlayMode&&typeof roomSettings!=='undefined'&&roomSettings&&roomSettings.duoOn&&qpDuoPartnerId);
+}
+function qpDuoPushGain(n,side){
+  if(!qpDuoGainActive()||!n||n<=0)return;
+  const mEl=document.getElementById('qp-hud-m');if(!mEl)return;
+  const g=qpDuoGeom();if(!g||!g.duo)return;
+  side=side==='partner'?'partner':'me';
+  const now=performance.now();
+  let el=_qpDuoGain.el[side];
+  if(!el||el.parentNode!==document.body||now-_qpDuoGain.at[side]>1000){
+    if(el&&el.parentNode)el.parentNode.removeChild(el);
+    el=document.createElement('div');
+    el.className='qp-gain-pop qp-gain-pop-duo';
+    document.body.appendChild(el);
+    _qpDuoGain.el[side]=el;_qpDuoGain.val[side]=0;
+  }
+  _qpDuoGain.val[side]+=n;
+  _qpDuoGain.at[side]=now;
+  el.textContent='+'+qpFmtM(_qpDuoGain.val[side]);
+  const scale=Math.min(3,1+Math.log10(Math.max(1,_qpDuoGain.val[side]))*0.9);
+  el.style.fontSize=(1.1*scale)+'rem';
+  const startX=side==='partner'?g.partnerX:g.myX;
+  const startY=g.bottomY+14;
+  const mr=mEl.getBoundingClientRect();
+  const dx=(mr.left+mr.width/2)-startX,dy=(mr.top+mr.height/2)-startY;
+  el.style.position='fixed';el.style.left=startX+'px';el.style.top=startY+'px';
+  el.style.setProperty('--gx100',dx+'px');
+  el.style.setProperty('--gy100',dy+'px');
+  el.style.transform='translate(-50%,0) scale(1)';
+  el.style.animation='none';void el.offsetWidth;el.style.animation='';
+  _qpDuoGainBlink(side,true);
+  if(_qpDuoGain.timer[side])clearTimeout(_qpDuoGain.timer[side]);
+  _qpDuoGain.timer[side]=setTimeout(()=>{
+    _qpDuoGainBlink(side,false);
+    const e=_qpDuoGain.el[side];if(e&&e.parentNode)e.parentNode.removeChild(e);
+    _qpDuoGain.el[side]=null;_qpDuoGain.val[side]=0;
+  },1000);
+}
+function _qpDuoGainBlink(side,start){
+  if(_qpDuoGain.blink[side]){clearInterval(_qpDuoGain.blink[side]);_qpDuoGain.blink[side]=null;}
+  if(!start||!_qpDuoGain.el[side])return;
+  let on=true;
+  const apply=()=>{
+    if(!_qpDuoGain.el[side])return;
+    const white=(qpMyLevel>=11)?'#e8e8e8':'#ffffff';
+    const lc=(typeof qpLevelColor2==='function')?qpLevelColor2(qpMyLevel):'#7ef7c0';
+    _qpDuoGain.el[side].style.color=on?white:_qpMixWhite(lc,0.7);
+  };
+  apply();
+  _qpDuoGain.blink[side]=setInterval(()=>{on=!on;apply();},50);
+}
+// 累計40ラインのmボーナスが出た瞬間に「bonus!」を表示
 function qpPushBonus(){
   const cont=document.getElementById('qp-hud-gain');if(!cont)return;
   const el=document.createElement('div');
@@ -1991,12 +2850,12 @@ function qpPushBonus(){
   el.textContent='bonus!';
   cont.appendChild(el);
   setTimeout(()=>{if(el.parentNode)el.parentNode.removeChild(el);},1500);
-  while(cont.childElementCount>4)cont.firstChild.remove();
+  while(cont.querySelectorAll('.qp-bonus-pop').length>2)cont.querySelector('.qp-bonus-pop').remove();
 }
-// ライン消去した瞬間に星の流れを加速（消去→m上昇の遅延をなくすためクライアント側で即時発火）
+// ラインを送る瞬間: 送ったライン数が多いほど、短時間だけ背景の星を速くする
 function qpLocalClearBoost(n){
   _qpLastLocalClearMs=performance.now();
-  _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt,Math.min(1,0.3+n*0.10));
+  _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt,0.3+Math.max(0,n)*0.14);
   qpStarDrop+=Math.min(240,Math.max(30,n*14));
   // drop mode: ライン送信＝上昇。サーバー応答を待たず星と湯気の流れを即座に反転させる
   if(_qpDropMode){
@@ -2009,6 +2868,22 @@ function qpSteamSendBoost(n){
   if(!(n>0))return;
   _qpSteamBoost=Math.min(2.6,_qpSteamBoost+0.3+Math.min(0.3,n*0.05));
 }
+function qpDuoGeom(host){
+  const r=host||renderer;
+  if(!r||r.mainBX===undefined)return null;
+  const sc=r._uiScale||1;
+  const bw=r.mainBW||BOARD_W*sc,bh=r.mainBH||BOARD_H*sc;
+  const myX=(r.mainBX||0)+bw/2;
+  const bottomY=(r.mainBY||0)+bh;
+  const duo=!!(typeof quickPlayMode!=='undefined'&&quickPlayMode&&typeof roomSettings!=='undefined'&&roomSettings&&roomSettings.duoOn&&qpDuoPartnerId);
+  let partnerX=null;
+  if(duo&&typeof r._featRX==='number')partnerX=r._featRX+bw/2;
+  return {duo:duo&&partnerX!==null,myX,partnerX,bottomY,bw,bh,centerX:partnerX!==null?(myX+partnerX)/2:myX};
+}
+function _qpMainCenterX(host){
+  const g=qpDuoGeom(host);
+  return g?g.centerX:(host.mainBX+(_qpMainBW(host)||BOARD_W)/2);
+}
 function qpMatchHudSync(){
   if(!quickPlayMode||qpMatchEnded)return;
   const hud=document.getElementById('qp-hud');if(!hud)return;
@@ -2016,7 +2891,7 @@ function qpMatchHudSync(){
     const sc=renderer._uiScale;
     // ぷよQPは盤面サイズが違うので mainBW/mainBH を優先する
     const bw=renderer.mainBW||BOARD_W*sc,bh=renderer.mainBH||BOARD_H*sc;
-    const lv=((renderer.mainBX||0)+bw/2)+'px',tv=((renderer.mainBY||0)+bh+10)+'px';
+    const lv=qpDuoGeom(renderer).centerX+'px',tv=((renderer.mainBY||0)+bh+10)+'px';
     if(hud.__l!==lv){hud.__l=lv;hud.style.left=lv;}
     if(hud.__t!==tv){hud.__t=tv;hud.style.top=tv;}
   }
@@ -2025,15 +2900,71 @@ function qpMatchHudSync(){
   const target=qpMyLastServerM;
   qpMyDisplayM+=(target-qpMyDisplayM)*Math.min(1,1.0/60);
   const deltaM=qpMyDisplayM-before;
-  // 上昇率が高いほど背景の星を速く
-  _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt*0.9,Math.min(1,0.04+deltaM*9));
+  // 上昇率が高いほど背景の星を速く（送信ラインによるブーストはゆっくり減衰させる）
+  // 大きなm上昇でも追従できるよう上限を4まで引き上げ、m差分に比例して加速する
+  _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt*0.985,Math.min(4,0.04+Math.max(0,deltaM)*12));
 
   const mEl=document.getElementById('qp-hud-m');
   const lc=typeof qpLevelColor2==='function'?qpLevelColor2(qpMyLevel):'#7ef7c0';
   if(mEl){
     const mStr=qpFmtM(qpMyDisplayM);
-    if(mEl.__t!==mStr){mEl.__t=mStr;mEl.textContent=mStr;}
-    if(mEl.__c!==lc){mEl.__c=lc;mEl.style.color=lc;}
+    let intEl=document.getElementById('qp-hud-m-int');
+    let decEl=document.getElementById('qp-hud-m-dec');
+    if(!intEl||!decEl){
+      mEl.textContent='';
+      intEl=document.createElement('span');intEl.id='qp-hud-m-int';
+      decEl=document.createElement('span');decEl.id='qp-hud-m-dec';decEl.className='qp-hud-m-dec';
+      mEl.appendChild(intEl);mEl.appendChild(decEl);
+    }
+    const dot=mStr.indexOf('.');
+    const intStr=dot>=0?mStr.slice(0,dot):mStr;
+    const decStr=dot>=0?mStr.slice(dot):'';
+    // 整数部は一桁ずつspanに分割（バウンス位相を桁ごとにずらす）
+    if(intEl.__int!==intStr){
+      intEl.__int=intStr;
+      intEl.textContent='';
+      intEl._digits=Array.from(intStr).map((ch,di)=>{
+        const d=document.createElement('span');
+        d.className='qp-hud-digit';d.style.display='inline-block';
+        d.textContent=ch;
+        intEl.appendChild(d);
+        return d;
+      });
+    }
+    if(decEl.__dec!==decStr){
+      decEl.__dec=decStr;
+      decEl.textContent='';
+      decEl._digits=Array.from(decStr).map((ch,di)=>{
+        const d=document.createElement('span');
+        d.className='qp-hud-digit';d.style.display='inline-block';
+        d.textContent=ch;
+        decEl.appendChild(d);
+        return d;
+      });
+    }
+    // 白い数字（ライン消去）でmが上がった時だけ飛び跳ねる。間隔2倍遅く・感度半分
+    const _nowMs=performance.now();
+    const dt0=Math.min(100,_nowMs-(mEl._lastBounceMs||_nowMs));
+    mEl._lastBounceMs=_nowMs;
+    if(_qpMBounce>0.001){
+      _qpMBounce*=Math.exp(-dt0/420);
+    }else _qpMBounce=0;
+    const bAmp=Math.min(14,(1.5+qpStarSpeed*4))*_qpMBounce;
+    const bPh=performance.now()*(0.004+qpStarSpeed*0.002);
+    if(intEl&&intEl._digits)intEl._digits.forEach((d,di)=>{
+      d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+di*0.9))*bAmp).toFixed(1)+'px)';
+    });
+    if(decEl&&decEl._digits)decEl._digits.forEach((d,di)=>{
+      d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+1.6+di*0.9))*bAmp).toFixed(1)+'px)';
+    });
+    const meState=qpPlayerMap[socket.id];
+    const partnerState=qpDuoPartnerId?qpPlayerMap[qpDuoPartnerId]:null;
+    const someoneDead=!!((meState&&!meState.alive)||(partnerState&&!partnerState.alive));
+    if(someoneDead){
+      const wave=0.5+0.5*Math.sin((performance.now()%1000)/1000*Math.PI*2);
+      const r=Math.round(120+135*wave),g=Math.round(8+34*wave),b=Math.round(20+45*wave);
+      mEl.__c='wave';mEl.style.color=`rgb(${r},${g},${b})`;
+    }else if(mEl.__c!==lc){mEl.__c=lc;mEl.style.color=lc;}
   }
   const fill=document.getElementById('qp-hud-xp-fill');
   if(fill){
@@ -2056,34 +2987,55 @@ function qpMatchHudSync(){
   }
   const mb=document.getElementById('qp-hud-mission');
   if(mb){
+    // 盤面上のチェーンで同じミッションを表示中はHUD行を隠す（重複防止）
+    if(_qpChainShowingPartner){ if(mb.style.display!=='none')mb.style.display='none'; }
+    else if(mb.style.display==='none')mb.style.display='';
     const slots=qpMyMission&&Array.isArray(qpMyMission.slots)?qpMyMission.slots:[];
     const cur=slots.find(s=>!s.done)||null;
     const mv=qpMyMission?`ミッションLv.${qpMyMission.level||1} ${qpMyMission.progress||''}${cur?` / ${cur.text||''}`:''}`:'';
     if(mb.__t!==mv){mb.__t=mv;mb.textContent=mv;}
+    mb.dataset.missionSlot=cur?cur.id:'';
   }
-  // Hard Duo イベント表示
-  const hde=document.getElementById('qp-hud-hardduo-event');
-  if(hde && qpIsDuoHardMode()){
-    if(gameState && gameState._hardDuoBottomGarbage && gameState._hardDuoBottomGarbage.until > Date.now()){
-      const rem = Math.ceil((gameState._hardDuoBottomGarbage.until - Date.now())/1000);
-      const txt = `⚡ 底ゴミ2段 残り${rem}s`;
-      if(hde.__t!==txt){hde.__t=txt;hde.textContent=txt;}
+  // QP イベント表示: 盤面前面の半透明オーバーレイ
+  let hde=document.getElementById('qp-hud-hardduo-event');
+  const pixiForEvent=document.getElementById('pixi-container');
+  if(!hde&&pixiForEvent){
+    hde=document.createElement('div');hde.id='qp-hud-hardduo-event';
+    pixiForEvent.appendChild(hde);
+  }
+  if(hde){
+    const shownAt=_qpHardDuoEvent&&(_qpHardDuoEvent.shownAt||Date.now());
+    const fade=Math.max(0,Math.min(1,(11000-(Date.now()-shownAt))/1000));
+    const active=quickPlayMode&&_qpHardDuoEvent&&_qpHardDuoEvent.until&&_qpHardDuoEvent.until>Date.now()&&fade>0;
+    if(active){
+      const sc=(renderer&&renderer._uiScale)||1;
+      const bw=(renderer&&renderer.mainBW)||BOARD_W*sc;
+      const pixi=document.getElementById('pixi-container');
+      if(pixi&&hde.parentNode!==pixi)pixi.appendChild(hde);
+      hde.style.position='absolute';
+      hde.style.left=Math.round(renderer&&renderer.mainBX||0)+'px';
+      hde.style.top=Math.round((renderer&&renderer.mainBY||0)+12)+'px';
+      hde.style.width=Math.round(bw)+'px';hde.style.maxWidth=Math.round(bw)+'px';
+      if(!hde.__title){
+        hde.textContent='';
+        hde.__title=document.createElement('div');hde.__title.className='qp-hd-title';
+        hde.__desc=document.createElement('div');hde.__desc.className='qp-hd-desc';
+        hde.appendChild(hde.__title);hde.appendChild(hde.__desc);
+      }
+      const rem=Math.ceil((_qpHardDuoEvent.until-Date.now())/1000);
+      const name=`⚡ ${_qpHardDuoEvent.name||'イベント'}`;
+      const desc=`${_qpHardDuoEvent.desc||''}  残り${rem}s`;
+      if(hde.__title.textContent!==name)hde.__title.textContent=name;
+      if(hde.__desc.textContent!==desc)hde.__desc.textContent=desc;
+      hde.style.opacity=String(fade);
       hde.style.display='block';
-    }else if(_qpHardDuoEvent && _qpHardDuoEvent.until && _qpHardDuoEvent.until > Date.now()){
-      const rem = Math.ceil((_qpHardDuoEvent.until - Date.now())/1000);
-      const name = _qpHardDuoEvent.name || 'イベント';
-      const desc = _qpHardDuoEvent.desc || '';
-      const txt = `⚡ ${name}${desc?` — ${desc}`:''} 残り${rem}s`;
-      if(hde.__t!==txt){hde.__t=txt;hde.textContent=txt;}
-      hde.style.display='block';
-    }else{
-      if(hde.style.display!=='none')hde.style.display='none';
+    }else if(hde.style.display!=='none'){
+      hde.style.display='none';
     }
-  }else if(hde){
-    if(hde.style.display!=='none')hde.style.display='none';
   }
   _qpMissionTick();
   qpMissionPanelSync();
+  qpMissionChainSync();
   // drop mode: 降下速度ゲージ（0m で -0.6m/s、100m 登るごとに -0.2 加速）
   const ab=document.getElementById('qp-hud-accel');
   if(ab){
@@ -2126,20 +3078,35 @@ function qpMatchHudSync(){
 }
 
 // ── クイックプレイ画面のエントリ・退出 ──────────────────────────
+function clearCurrentGameShell(){
+  rankedSearching=false;rankedAutoStart=false;
+  if(rankedSearchTimer){clearTimeout(rankedSearchTimer);rankedSearchTimer=null;}
+  if(rankedPreMatchTimer){clearTimeout(rankedPreMatchTimer);rankedPreMatchTimer=null;}
+  stopRankedStatsTicker();
+  rankedLiveStats={self:{pps:0,apm:0,vs:0},opponent:{pps:0,apm:0,vs:0}};
+  try{ socket.emit('leave_room'); }catch(e){}
+  roomId=null;roomPlayers=[];qpRoomId=null;qpPlayers=[];qpPlayerMap={};qpBoards={};qpSelectedId=null;qpDuoPartnerId=null;
+  quickPlayMode=false;rankedMode=false;rankPoints={};rankedOpponent=null;lastRankResult=null;
+  isSpectator=false;_joinedAsSpectator=false;
+  _qpDropMode=false;_qpMyAlt=0;_qpDropLastMs=null;qpMatchEnded=false;
+  if(gameApp){try{gameApp.destroy(true);}catch(e){} gameApp=null;}
+  gameState=null;renderer=null;qpDestroyStarfield();
+  for(const k in _qpBotXMap)delete _qpBotXMap[k];
+  _qpBotLaneN=0;
+  const qh=document.getElementById('qp-hud');if(qh)qh.style.display='none';
+  const qr=document.getElementById('qp-rank');if(qr)qr.style.display='none';
+  const rh=document.getElementById('ranked-hud');if(rh)rh.style.display='none';
+  const o=document.getElementById('result-overlay');if(o)o.classList.remove('open');
+  const rr=document.getElementById('rank-result-overlay');if(rr)rr.remove();
+  const rc=document.getElementById('round-curtain-overlay');if(rc)rc.classList.remove('open','closing');
+  const pb=document.getElementById('qp-preview-name');if(pb)pb.textContent='---';
+  _lastUsedRoomId=null;
+}
 function openQuickPlay(){
   if(!myName)return;
-  if(roomId || qpRoomId || quickPlayMode){
-    try{ socket.emit('leave_room'); }catch(e){}
-    roomId=null; quickPlayMode=false; qpRoomId=null; qpPlayers=[]; qpPlayerMap={}; qpBoards={}; qpSelectedId=null; qpDuoPartnerId=null;
-    _qpDropMode=false; _qpMyAlt=0; _qpDropLastMs=null; qpMatchEnded=false;
-    if(gameApp){try{gameApp.destroy(true);}catch(e){} gameApp=null;}
-    gameState=null; renderer=null; qpDestroyStarfield();
-    const hud=document.getElementById('qp-hud'); if(hud)hud.style.display='none';
-  }
-  _lastUsedRoomId=null;
+  clearCurrentGameShell();
   showScreen('quickplay');
   const layout=document.getElementById('qp-layout');if(layout)layout.className='showing-both';
-  // QP MOD UI is checkbox-based now
   try{ _syncModSelectUI(); }catch(e){}
   _qpSyncModeButtons();
   qpEnsureStarfield();
@@ -2147,28 +3114,148 @@ function openQuickPlay(){
   const el=document.getElementById('qp-leaderboard');if(el)el.innerHTML='<div class="no-rooms" style="padding:1rem">Connecting...</div>';
   socket.emit('quick_play',{name:myName});
   socket.emit('get_online_players');
+  syncRankBadge();
+}
+function rankedPrepareScreen(message){
+  rankedMode=true;
+  showScreen('ranked');
+  const status=document.getElementById('ranked-status');
+  if(status)status.textContent=message||'FIND MATCH で近いTRのbotを探します。';
+  const btn=document.getElementById('ranked-find-btn');if(btn){btn.style.display='block';btn.disabled=false;btn.textContent='▶ FIND MATCH';}
+  rankedOpponent=null;
+  fetchRankData(myName,applyRankState);
+  syncRankBadge();
+}
+function openRankedPlay(){
+  if(!myName)return;
+  clearCurrentGameShell();
+  rankedPrepareScreen();
+}
+function rankedLeave(){
+  clearCurrentGameShell();
+  if(myName)showGameLobby(null);
+}
+function rankedReturnToLobby(){
+  clearCurrentGameShell();
+  rankedPrepareScreen('FIND MATCH で近いTRのbotを探します。');
+}
+let rankLeaderboardEntries=[];
+let rankLeaderboardSelected=-1;
+function openRankLeaderboard(){
+  const overlay=document.getElementById('rank-leaderboard-overlay');
+  const list=document.getElementById('rank-lb-list');
+  const detail=document.getElementById('rank-lb-detail');
+  if(list)list.innerHTML='<div class="rank-lb-empty">Loading...</div>';
+  if(detail)detail.innerHTML='<div class="rank-lb-empty">プレイヤーを選択してください。</div>';
+  if(overlay)overlay.classList.add('open');
+  socket.emit('get_rank_leaderboard');
+}
+function closeRankLeaderboard(){
+  const overlay=document.getElementById('rank-leaderboard-overlay');
+  if(overlay)overlay.classList.remove('open');
+}
+function renderRankLeaderboard(entries){
+  rankLeaderboardEntries=Array.isArray(entries)?entries:[];
+  rankLeaderboardSelected=-1;
+  const list=document.getElementById('rank-lb-list');
+  if(!list)return;
+  if(!rankLeaderboardEntries.length){
+    list.innerHTML='<div class="rank-lb-empty">ランキングデータがありません。</div>';
+    return;
+  }
+  list.innerHTML=rankLeaderboardEntries.map((e,i)=>`
+    <button class="rank-lb-row" data-index="${i}" onclick="selectRankLeaderboard(${i})">
+      <span class="rank-lb-pos">#${i+1}</span>
+      <span class="rank-lb-name">${esc(e.name||'PLAYER')}</span>
+      <span class="rank-lb-rank">${esc(e.rank||'D')}</span>
+      <span class="rank-lb-tr">${Math.round(e.tr||0)} TR</span>
+      <span class="rank-lb-avg">${e.recent&&e.recent.count?`${(e.recent.pps||0).toFixed(2)} PPS`:'NO DATA'}</span>
+    </button>`).join('');
+  selectRankLeaderboard(0);
+}
+function selectRankLeaderboard(index){
+  const e=rankLeaderboardEntries[index];
+  if(!e)return;
+  rankLeaderboardSelected=index;
+  const list=document.getElementById('rank-lb-list');
+  if(list)list.querySelectorAll('.rank-lb-row').forEach((row,i)=>row.classList.toggle('selected',i===index));
+  const recent=e.recent||{count:0,vs:0,pps:0,apm:0};
+  const detail=document.getElementById('rank-lb-detail');
+  if(!detail)return;
+  detail.innerHTML=`
+    <div class="rank-lb-detail-name">${esc(e.name||'PLAYER')}</div>
+    <div class="rank-lb-detail-rank">${esc(e.rank||'D')}</div>
+    <div class="rank-lb-detail-tr">${Math.round(e.tr||0)} TR</div>
+    <div class="rank-lb-stat"><span>RECENT</span><span>${recent.count?`過去${recent.count}戦平均`:'データなし'}</span></div>
+    <div class="rank-lb-stat"><span>VS AVG</span><span>${Math.round(recent.vs||0)}</span></div>
+    <div class="rank-lb-stat"><span>PPS AVG</span><span>${(recent.pps||0).toFixed(2)}</span></div>
+    <div class="rank-lb-stat"><span>APM AVG</span><span>${(recent.apm||0).toFixed(1)}</span></div>
+    <div class="rank-lb-stat"><span>MATCHES</span><span>${e.matches||0}</span></div>
+    <div class="rank-lb-stat"><span>W / L</span><span>${e.wins||0} / ${e.losses||0}</span></div>`;
+}
+socket.on('rank_leaderboard', data => renderRankLeaderboard(data&&data.entries));
+function rankedStart(){
+  if(rankedSearching||!myName)return;
+  rankedSearching=true;
+  rankedAutoStart=true;
+  const waitMs=5000+Math.floor(Math.random()*11000);
+  const btn=document.getElementById('ranked-find-btn');if(btn){btn.disabled=true;btn.textContent='検索中...';}
+  const status=document.getElementById('ranked-status');
+  let remain=Math.ceil(waitMs/1000);
+  if(status)status.textContent=`近いTRのbotを検索中... ${remain}秒`;
+  const iv=setInterval(()=>{remain--;if(status&&remain>0)status.textContent=`近いTRのbotを検索中... ${remain}秒`;},1000);
+  rankedSearchTimer=setTimeout(()=>{
+    clearInterval(iv);
+    rankedSearchTimer=null;
+    rankedSearching=false;
+    if(status)status.textContent='対戦相手が見つかりました。開始します...';
+    if(btn){btn.disabled=true;btn.textContent='MATCH FOUND';}
+    socket.emit('ranked_play',{name:myName});
+  },waitMs);
+}
+function rankedWaitForOpponentCheck(){
+  if(rankedPreMatchTimer){clearTimeout(rankedPreMatchTimer);rankedPreMatchTimer=null;}
+  const status=document.getElementById('ranked-status');
+  let remain=5;
+  if(status)status.textContent=`相手の情報を確認してください... ${remain}秒`;
+  const iv=setInterval(()=>{remain--;if(status&&remain>0)status.textContent=`相手の情報を確認してください... ${remain}秒`;},1000);
+  rankedPreMatchTimer=setTimeout(()=>{
+    clearInterval(iv);rankedPreMatchTimer=null;
+    if(status)status.textContent='対戦を開始します...';
+    if(roomId)socket.emit('start_game');
+  },5000);
+}
+function updateRankedStats(){
+  if(!rankedMode)return;
+  if(gameState&&gameState.alive&&typeof gameState._updateStats==='function'){
+    gameState._updateStats();
+    rankedLiveStats.self={pps:gameState.pps||0,apm:gameState.apm||0,vs:gameState.vs||0};
+    try{socket.emit('stats_update',rankedLiveStats.self);}catch(e){}
+  }
+  syncRankBadge();
+}
+function startRankedStatsTicker(){
+  if(rankedStatsTimer)clearInterval(rankedStatsTimer);
+  rankedLiveStats={self:{pps:0,apm:0,vs:0},opponent:{pps:0,apm:0,vs:0}};
+  rankedStatsTimer=setInterval(updateRankedStats,250);
+  updateRankedStats();
+}
+function stopRankedStatsTicker(){
+  if(rankedStatsTimer){clearInterval(rankedStatsTimer);rankedStatsTimer=null;}
 }
 function qpLeave(){
-  socket.emit('leave_room');
-  roomId=null;roomPlayers=[];roomPlayers.length=0;
-  quickPlayMode=false;qpRoomId=null;qpPlayers=[];qpPlayerMap={};qpBoards={};qpSelectedId=null;qpDuoPartnerId=null;
-  _lastUsedRoomId=null;
-  for(const k in _qpBotXMap)delete _qpBotXMap[k];
-  _qpBotLaneN=0;
-  // drop mode: 退出時は解除してKept背景が元どおり下向きに流れるようにする
-  _qpDropMode=false;_qpMyAlt=0;_qpDropLastMs=null;
-  qpMatchEnded=false;
-  if(gameApp){try{gameApp.destroy(true);}catch(e){}gameApp=null;}
-  gameState=null;renderer=null;
-  qpDestroyStarfield();
-  const hud=document.getElementById('qp-hud');if(hud)hud.style.display='none';
-  const rk=document.getElementById('qp-rank');if(rk)rk.style.display='none';
-  const o=document.getElementById('result-overlay');if(o)o.classList.remove('open');
-  const pb=document.getElementById('qp-preview-name');if(pb)pb.textContent='---';
+  clearCurrentGameShell();
+  syncRankBadge();
+  qpAwaitingStart=false;qpStartRequested=false;
+  // 部屋から抜けることをサーバーへ通知（空になったQP部屋はボットも停止して破棄される）
+  if(roomId){socket.emit('leave_room');roomId=null;roomPlayers=[];qpRoomId=null;}
   if(myName)showGameLobby(null);
 }
 function qpStart(){
-  if(roomId)socket.emit('start_game');
+  if(!roomId)return;
+  qpAwaitingStart=false;
+  qpStartRequested=true;
+  socket.emit('qp_start_match');
 }
 function qpInvitePlayer(toId){
   if(!quickPlayMode||!isHost){addChatSystem('duo招待はホストだけできます');return;}
@@ -2185,6 +3272,10 @@ function qpReturnToPrematch(){
   gameState=null;renderer=null;
   qpMatchEnded=false;
   qpBoards={};qpSelectedId=null;qpMatchReset();
+  qpResetMissionRuntime();
+  _qpHardDuoEvent=null;
+  const oldEvent=document.getElementById('qp-hud-hardduo-event');if(oldEvent)oldEvent.style.display='none';
+  const oldHud=document.getElementById('qp-hud');if(oldHud)oldHud.style.display='none';
   const me=qpPlayerMap[socket.id];
   if(me){qpMyLastServerM=me.m;qpMyLevel=me.level||1;qpMyXp=me.xp||0;qpMyTargetedBy=me.targetedBy||0;}
   showScreen('quickplay');
@@ -2202,7 +3293,8 @@ function qpShowDeathChoice(replayData, elapsedMs){
   const timeStr=`${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}`;
   rc.innerHTML=`
     <div class="result-title" style="color:#ff2e63">🏔 CLIMB OVER</div>
-    <div class="result-winner" style="color:#ffd700;font-size:1.6rem;margin:0.5rem 0">m ${qpFmtM(qpMyLastServerM)}  /  Lv.${qpMyLevel}</div>
+    <div style="color:#aaa;font-size:0.72rem;letter-spacing:0.1em;margin-top:0.4rem">達成高度</div>
+    <div class="result-winner" style="color:#ffd700;font-size:1.6rem;margin:0.2rem 0">m ${qpFmtM(qpMyLastServerM)}  /  Lv.${qpMyLevel}</div>
     <div style="color:#aaa;font-size:0.8rem;margin-bottom:1rem">${timeStr} — リプレイを保存しますか？</div>
     <div style="display:flex;gap:0.5rem;justify-content:center;flex-wrap:wrap">
       ${hasRep?`<button class="btn btn-secondary" onclick="ReplayUI.watchReplay()" style="font-size:0.75rem;padding:0.5rem 1rem">▶ リプレイを見る</button>`:''}
@@ -2310,7 +3402,8 @@ socket.on('qp_duo_partner',({ids,host})=>{
     socket.emit('qp_get_state');
   }
 });
-socket.on('qp_state',({roomId:rid,host,started,players,roomSettings:rs})=>{
+socket.on('qp_state',({roomId:rid,host,started,players,roomSettings:rs,rankedMode:ranked})=>{
+  if(typeof ranked==='boolean')rankedMode=ranked;
   qpRoomId=rid;roomId=rid;_lastUsedRoomId=rid;
   qpPlayers=players||[];qpPlayerMap={};
   qpPlayers.forEach(p=>qpPlayerMap[p.id]=p);
@@ -2334,6 +3427,7 @@ socket.on('qp_state',({roomId:rid,host,started,players,roomSettings:rs})=>{
   qpSyncDuoPanel(!started);
   qpRenderLeaderboard();
   qpEnsureStarfield();
+  syncRankBadge();
   const me=qpPlayerMap[socket.id];
   if(me){qpMyLastServerM=me.m;qpMyLevel=me.level||1;qpMyXp=me.xp||0;qpMyTargetedBy=me.targetedBy||0;qpLastClearGain=me.clearGain||0;qpMyPenaltyMult=me.penaltyMult||0;qpMyMission=me.mission||null;qpDuoPartnerId=me.partnerId||null;_qpDropSetMode(!!me.dropMode,me.m);}
   if(started && !qpGameStarted){
@@ -2343,6 +3437,12 @@ socket.on('qp_state',({roomId:rid,host,started,players,roomSettings:rs})=>{
   qpGameStarted=started;
   qpMissionPanelSync();
   if(!qpSelectedId)qpSelectCurrentPlayer();
+});
+
+socket.on('ranked_state',(data)=>{ rankedMode=true; applyRankState(data); });
+socket.on('ranked_abandon',(data)=>{
+  if(data&&data.after)applyRankState({tr:data.after.tr,rank:data.rank,internalRate:data.after.internalRate});
+  lastRankResult={rankResult:data};
 });
 
 socket.on('qp_update',({players,started})=>{
@@ -2365,23 +3465,37 @@ socket.on('qp_update',({players,started})=>{
     // 白い+Nは「ライン消去でmが上がった時だけ」（受動的な上昇では出さない）
     const cg=me.clearGain||0;
     if(cg-qpLastClearGain>0.4){
-      qpPushGain(cg-qpLastClearGain);
+      if(qpDuoGainActive())qpDuoPushGain(cg-qpLastClearGain,'me');else qpPushGain(cg-qpLastClearGain);
+      _qpMBounce=1; // 白い数字でmが上がった → m表示が飛び跳ねる
       // ローカルで即時発火済みなら二重加算しない（遅延なしライン消去対応）
       if(performance.now()-_qpLastLocalClearMs>900){
-        _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt,Math.min(1,0.3+(cg-qpLastClearGain)*0.12));
+        _qpStarSpeedTgt=Math.max(_qpStarSpeedTgt,Math.min(4,0.3+(cg-qpLastClearGain)*0.18));
         // ライン消去で m が上がった分、星の海もその分下に流す
         qpStarDrop+=Math.min(240,(cg-qpLastClearGain)*14);
         _qpSteamBoost=Math.min(2.2,_qpSteamBoost+0.4);
       }
     }
     qpLastClearGain=cg;
+    if(qpDuoGainActive()&&qpDuoPartnerId){
+      const pt=qpPlayerMap[qpDuoPartnerId];
+      const pcg=pt?(pt.clearGain||0):0;
+      if(pcg-qpLastPartnerClearGain>0.4)qpDuoPushGain(pcg-qpLastPartnerClearGain,'partner');
+      qpLastPartnerClearGain=pcg;
+    }
   }
+  const meDead=!!(qpPlayerMap[socket.id]&&qpPlayerMap[socket.id].alive===false);
   if(started===false){
     const pt=document.getElementById('qp-play-btn');
     if(pt&&isHost)pt.style.display='block';
     const ps=document.getElementById('qp-status-msg');
     if(ps)ps.textContent='試合前 — ボットのプレイを観戦できます';
     qpSyncDuoPanel(true);
+  } else if(meDead&&isHost){
+    // duo等で自分が死亡して試合が継続中でも、ロビーから再スタートできる
+    const pt=document.getElementById('qp-play-btn');
+    if(pt)pt.style.display='block';
+    const ps=document.getElementById('qp-status-msg');
+    if(ps)ps.textContent='死亡 — PLAYで新しい試合を開始できます';
   }
   qpRenderLeaderboard();
   if(qpSelectedId&&qpPlayerMap[qpSelectedId]){
@@ -2397,8 +3511,14 @@ socket.on('qp_garbage_warning',({lines,warnMs})=>{
   qpWarnLines=lines||0;
 });
 
-// 累計30ラインのmボーナス → 「bonus!」表示
+// 累計40ラインのmボーナス → 「bonus!」表示
 socket.on('qp_line_bonus',()=>{ try{qpPushBonus();}catch(e){} });
+
+// LEADER: 白い数字50突破（サーバー検出・+10mボーナス付き）→ 10秒間の演出
+socket.on('qp_leader',({ids})=>{
+  if(!Array.isArray(ids)||!ids.includes(socket.id))return;
+  _qpLeaderUntil=performance.now()+10000;
+});
 
 // 試合終了 → 全員生き返り（プレビューをクリアして試合前に戻る）
 socket.on('qp_reset',({players})=>{
@@ -2407,13 +3527,15 @@ socket.on('qp_reset',({players})=>{
   qpWarnUntil=0;qpWarnLines=0;
   _qpHideReviveUI();
   qpMatchReset();
+  qpResetMissionRuntime();
+  _qpHardDuoEvent=null;
   const nm=document.getElementById('qp-preview-name');if(nm)nm.textContent='---';
   if(Array.isArray(players)){
     qpPlayers=players;
     qpPlayerMap={};
     players.forEach(p=>qpPlayerMap[p.id]=p);
     const me=qpPlayerMap[socket.id];
-    if(me){qpMyLastServerM=me.m;qpMyLevel=me.level||1;qpMyXp=me.xp||0;qpMyTargetedBy=me.targetedBy||0;qpLastClearGain=me.clearGain||0;qpMyPenaltyMult=me.penaltyMult||0;qpMyMission=me.mission||null;qpDuoPartnerId=me.partnerId||null;}
+    if(me){qpMyLastServerM=me.m;qpMyLevel=me.level||1;qpMyXp=me.xp||0;qpMyTargetedBy=me.targetedBy||0;qpLastClearGain=me.clearGain||0;qpDuoPartnerId=me.partnerId||null;qpLastPartnerClearGain=qpDuoPartnerId&&qpPlayerMap[qpDuoPartnerId]?(qpPlayerMap[qpDuoPartnerId].clearGain||0):0;qpMyPenaltyMult=me.penaltyMult||0;qpMyMission=me.mission||null;}
   }
   qpMissionPanelSync();
   qpRenderLeaderboard();
@@ -2422,7 +3544,7 @@ socket.on('qp_reset',({players})=>{
 // ── duo: 復活システム ────────────────────────────────────────────
 // 相方がダウン → 自分が10回ラインを消すまで待機/バナー
 socket.on('qp_revive_wait',({deadId,deadName,byId,remaining,isBot,mission})=>{
-  if(deadId===socket.id){qpShowReviveWait(remaining||10,!!mission);}
+  if(deadId===socket.id){qpResetMissionRuntime();qpShowReviveWait(remaining||10,!!mission);}
   else if(byId===socket.id){qpShowPartnerDown(remaining||10,!!mission);}
   if(deadName)addChatSystem(mission?`💀 ${deadName} がダウン — 相方がミッションを達成すると復活`:`💀 ${deadName} がダウン — 相方が10回ラインを消すと復活`);
 });
@@ -2438,11 +3560,11 @@ socket.on('qp_revive_done',({id,name,isBot})=>{
   // 復活したbotの盤面からELIMINATED表示を消して再表示する
   if(renderer&&renderer.opponentRevive)renderer.opponentRevive(id);
 });
-// Hard Duo イベント
+// QP イベント
 socket.on('qp_hard_duo_event',({event,duration,endsAt})=>{
   if(event){
-    _qpHardDuoEvent = { id: event.id, name: event.name, desc: event.desc, until: endsAt || Date.now() + duration };
-    addChatSystem(`⚡ ハードデュオイベント: ${event.name} — ${event.desc}`);
+    _qpHardDuoEvent = { id: event.id, name: event.name, desc: event.desc, messiness: event.messiness, until: endsAt || Date.now() + duration, shownAt: Date.now() };
+    addChatSystem(`⚡ QPイベント: ${event.name} — ${event.desc}`);
     if(event.noRevive){
       _qpHideReviveUI();
       _qpHidePartnerDown();
@@ -2455,35 +3577,39 @@ socket.on('qp_hard_duo_event',({event,duration,endsAt})=>{
 socket.on('qp_hard_duo_permanent_garbage',({lines})=>{
   if(!gameState||!lines)return;
   const cols=getGameCols();
+  gameState._qpPermanentGarbage=(gameState._qpPermanentGarbage||0)+lines;
   for(let i=0;i<lines;i++){
     const row=Array(cols).fill('R');
     gameState.board.push(row);
     gameState.board.shift();
   }
+  gameState._anchorHardDuoPermanent();
 });
 // 通常ボットの自動復活（5秒後）
 socket.on('qp_bot_revive',({id,name})=>{
   if(renderer&&renderer.opponentRevive)renderer.opponentRevive(id);
   if(name)addChatSystem(`🤖 ${name} が復活！`);
 });
-// 自分が復活 → 空の盤面でローカルゲームを作り直す
+// 自分が復活 → 空の盤面でローカルゲームを作り直す（カウントダウン無し）
 socket.on('qp_revive',({id,bagSeed})=>{
   if(id!==socket.id)return;
   _qpHideReviveUI();
-  if(quickPlayMode){
+  qpResetMissionRuntime();
+  // ロビーへ戻った後は再入しない（ゲーム画面にいる時のみ復活で再開）
+  if(quickPlayMode&&gameApp&&!qpMatchEnded){
     qpMatchEnded=false;
-    showCountdown(bagSeed,()=>initGame(roomPlayers,bagSeed));
+    initGame(roomPlayers,bagSeed);
   }
 });
 
 
-// 観戦モード: 試合中に入室した場合
-socket.on('spectate_joined',({roomId:rid,players,host,quickPlayMode:qpm})=>{
-  roomId=rid;_lastUsedRoomId=rid;roomPlayers=players;
-  isHost=(socket.id===host);
+function setupSpectatorView(players,host,qpm){
+  roomPlayers=players;
+  if(host!==undefined&&host!==null)isHost=(socket.id===host);
   isSpectator=true;
   if(qpm)quickPlayMode=true;
-  addChatSystem('👁 Spectating match in progress...');
+  const oldBanner=document.getElementById('spectate-banner');if(oldBanner)oldBanner.remove();
+  const oldForce=document.getElementById('force-end-btn');if(oldForce)oldForce.remove();
   showScreen('game');
   showDpad(false);
   const container=document.getElementById('pixi-container');
@@ -2495,9 +3621,7 @@ socket.on('spectate_joined',({roomId:rid,players,host,quickPlayMode:qpm})=>{
   container.appendChild(gameApp.view);
   _applyBgImage();
   gameState=null;
-  // 観戦専用レンダラー: 全プレイヤーのボードを均等に並べて表示
   renderer=new SpectatorRenderer(gameApp,players);
-  // 既存ボードデータを反映
   players.forEach(p=>{
     const d=renderer.opBoardData[p.id];
     if(d&&p.board)d.board=p.board;
@@ -2505,13 +3629,11 @@ socket.on('spectate_joined',({roomId:rid,players,host,quickPlayMode:qpm})=>{
   renderer.drawAll();
   let _specLast=performance.now();
   gameApp.ticker.add(()=>{const _now=performance.now();const _dt=Math.min(_now-_specLast,50);_specLast=_now;renderer.update(_dt);});
-  // 観戦中バナー
   const banner=document.createElement('div');
   banner.id='spectate-banner';
   banner.style.cssText='position:fixed;top:10px;left:50%;transform:translateX(-50%);background:rgba(255,190,11,0.15);border:1px solid rgba(255,190,11,0.5);color:#ffbe0b;padding:0.4rem 1.2rem;border-radius:20px;font-family:Orbitron,sans-serif;font-size:0.75rem;letter-spacing:0.1em;z-index:100;pointer-events:none;';
   banner.textContent='👁 SPECTATING';
   document.body.appendChild(banner);
-  // ホストなら強制終了ボタンを表示
   if(isHost){
     const fbtn=document.createElement('button');
     fbtn.id='force-end-btn';
@@ -2520,6 +3642,15 @@ socket.on('spectate_joined',({roomId:rid,players,host,quickPlayMode:qpm})=>{
     fbtn.onclick=forceEndGame;
     document.body.appendChild(fbtn);
   }
+}
+
+// 観戦モード: 試合中に入室した場合
+socket.on('spectate_joined',({roomId:rid,players,host,quickPlayMode:qpm})=>{
+  roomId=rid;_lastUsedRoomId=rid;
+  _joinedAsSpectator=true;
+  _syncSpectateSwitchUI();
+  addChatSystem('👁 Spectating match in progress...');
+  setupSpectatorView(players,host,qpm);
 });
 
 function forceEndGame(){
@@ -2553,6 +3684,7 @@ function updateRoomSettingsUI(rs){
   const smTog=document.getElementById('slowmode-toggle');if(smTog)smTog.checked=!!(rs.slowMode);
   const s1Tog=document.getElementById('season1-toggle');if(s1Tog)s1Tog.checked=!!(rs.season1Mode);
   const bcTog=document.getElementById('batchcombo-toggle');if(bcTog)bcTog.checked=!!(rs.batchComboMode);
+  const spTog=document.getElementById('sevenpoint-toggle');if(spTog)spTog.checked=!!(rs.sevenPointMode);
   const recTog=document.getElementById('record-training-toggle');if(recTog)recTog.checked=!!(rs.recordTraining);
   const brInput=document.getElementById('board-rows-input');
   const brVal=document.getElementById('board-rows-val');
@@ -2593,7 +3725,7 @@ function updateRoomSettingsUI(rs){
     const botStr=bots.length>0?bots.map(b=>`${b.name} ${botTypeLabel(b.botType,b.botLevel)}`).join(', '):'None';
     const gmLabel=rs.puyotetMode?`×${rs.garbageMultiplier??2}`:'—';
     const md=(rs.multiplierDelayMin??1.6).toFixed(1)+'min';const mi=(rs.multiplierIntervalSec??1).toFixed(1)+'s';const mr=(rs.multiplierRate??0.03).toFixed(3);
-vo.innerHTML=`<div class="settings-view-row"><span>⚡ Mutation</span><span style="color:var(--neon-cyan)">${modeStr}</span></div><div class="settings-view-row"><span>⏩ Speed</span><span style="color:var(--neon-yellow)">${spdLabel}</span></div><div class="settings-view-row"><span>🔒 Lock Delay</span><span style="color:var(--neon-yellow)">${rs.lockDelay??1000}ms</span></div><div class="settings-view-row"><span>🤖 BOT(s)</span><span style="color:var(--neon-cyan)">${botStr}</span></div><div class="settings-view-row"><span>📏 Board Height</span><span style="color:var(--neon-cyan)">${rows}</span></div><div class="settings-view-row"><span>🔄 Garbage Rate</span><span style="color:var(--neon-yellow)">${gmLabel}</span></div><div class="settings-view-row"><span>⏱ Mult</span><span style="color:rgba(255,200,100,0.8)">${md}/${mi}/${mr}</span></div>${rs.shogiMode?'<div class="settings-view-row"><span>♟ Shogi</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.soloMode?'<div class="settings-view-row"><span>🎮 Solo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.season1Mode?'<div class="settings-view-row"><span>🏆 Season1</span><span style="color:var(--neon-green)">ON</span></div>':''}${rs.cheeseMode?'<div class="settings-view-row"><span>🧀 Cheese</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.puyotetMode?'<div class="settings-view-row"><span>🍬 PuyoTet</span><span style="color:var(--neon-pink)">ON</span></div>':''}${rs.batchComboMode?'<div class="settings-view-row"><span>🔗 Batch Combo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.recordTraining?'<div class="settings-view-row"><span>🔴 Recording</span><span style="color:#ff006e">ON</span></div>':''}`;
+vo.innerHTML=`<div class="settings-view-row"><span>⚡ Mutation</span><span style="color:var(--neon-cyan)">${modeStr}</span></div><div class="settings-view-row"><span>⏩ Speed</span><span style="color:var(--neon-yellow)">${spdLabel}</span></div><div class="settings-view-row"><span>🔒 Lock Delay</span><span style="color:var(--neon-yellow)">${rs.lockDelay??1000}ms</span></div><div class="settings-view-row"><span>🤖 BOT(s)</span><span style="color:var(--neon-cyan)">${botStr}</span></div><div class="settings-view-row"><span>📏 Board Height</span><span style="color:var(--neon-cyan)">${rows}</span></div><div class="settings-view-row"><span>🔄 Garbage Rate</span><span style="color:var(--neon-yellow)">${gmLabel}</span></div><div class="settings-view-row"><span>⏱ Mult</span><span style="color:rgba(255,200,100,0.8)">${md}/${mi}/${mr}</span></div>${rs.shogiMode?'<div class="settings-view-row"><span>♟ Shogi</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.soloMode?'<div class="settings-view-row"><span>🎮 Solo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.season1Mode?'<div class="settings-view-row"><span>🏆 Season1</span><span style="color:var(--neon-green)">ON</span></div>':''}${rs.cheeseMode?'<div class="settings-view-row"><span>🧀 Cheese</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.puyotetMode?'<div class="settings-view-row"><span>🍬 PuyoTet</span><span style="color:var(--neon-pink)">ON</span></div>':''}${rs.batchComboMode?'<div class="settings-view-row"><span>🔗 Batch Combo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.sevenPointMode?'<div class="settings-view-row"><span>🏆 7-Point Match</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.recordTraining?'<div class="settings-view-row"><span>🔴 Recording</span><span style="color:#ff006e">ON</span></div>':''}`;
   }
 }
 function getBotLevelLabel(lvl){
@@ -2609,7 +3741,7 @@ function _saveRoomSettings(){
   try{localStorage.setItem('tetris_roomSettings',JSON.stringify(toSave));}catch(e){}
 }
 function updateRoomSetting(key,val){
-  const boolKeys=['shogiMode','soloMode','recordTraining','allspinMode','fortyLineMode','cheeseMode','blitzMode','fourWideMode','puyotetMode','bombMode','slowMode','season1Mode','batchComboMode','duoOn','duoHard','dropMode','expertMode','qpPuyoBots'];
+  const boolKeys=['shogiMode','soloMode','recordTraining','allspinMode','fortyLineMode','cheeseMode','blitzMode','fourWideMode','puyotetMode','bombMode','slowMode','season1Mode','batchComboMode','sevenPointMode','duoOn','duoHard','dropMode','expertMode','qpPuyoBots'];
   const floatKeys=['multiplierDelayMin','multiplierIntervalSec','multiplierRate','companionPps','cc2B2b','cc2Combo','cc2Tspin','cc2Attack','puyoPowerMult'];
   const strKeys=['botType','targetMode'];
   // duo系キーはクイックプレイ専用: 通常ルームでは無視して反映しない
@@ -2689,13 +3821,13 @@ function updateBotList(players){
   const bots=players.filter(p=>p.isBot);
   const el=document.getElementById('bot-list');
   if(!el)return;
-  const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
-  const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
+  const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
+  const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
   el.innerHTML=bots.map(b=>{
     const list = playerModLists && playerModLists[b.id] ? playerModLists[b.id].filter(m=>m&&m!=='none') : (playerMods && playerMods[b.id] ? [playerMods[b.id]] : [b.mod||'none']);
     const activeMods = list.filter(m=>m&&m!=='none');
     const mod = activeMods.length ? activeMods : (playerMods&&playerMods[b.id]||b.mod||'none');
-    const modOpts=['none','doubleGarbage','allspin','warlock','laststand','badhole','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
+    const modOpts=['none','doubleGarbage','allspin','warlock','laststand','badhole','backfire','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
     const modSel=isHost?`<select onchange="setBotMod('${b.id}',this.value)" style="background:rgba(0,20,30,0.9);color:#00f5ff;border:1px solid rgba(0,245,255,0.25);border-radius:4px;padding:0.1rem 0.3rem;font-size:0.65rem;margin-left:0.3rem">${modOpts.map(o=>`<option value="${o}" ${o===mod?'selected':''}>${o==='none'?'なし':(modLabels[o]||o)}</option>`).join('')}</select>`:`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`;
     const modBadge = activeMods.length ? activeMods.map(m=>`<span style="font-size:0.55rem;color:${modColors[m]||'#fff'};background:rgba(255,255,255,0.1);border-radius:2px;padding:0 3px;margin:0 2px;font-weight:700">${modLabels[m]||m}</span>`).join(' / ') : (mod!=='none'?`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`:'');
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:0.3rem 0;border-bottom:1px solid rgba(255,255,255,0.05)"><span style="color:rgba(255,255,255,0.7);font-size:0.75rem">${esc(b.name)} <span style="color:var(--neon-yellow)">${botTypeLabel(b.botType,b.botLevel)}</span>${mod!=='none'&&!isHost?'<span style="font-size:0.6rem;color:'+modColors[mod]+';background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">'+modLabels[mod]+'</span>':''}${_hasCustomBotCode?'<span style="color:#00f5ff;font-size:0.6rem;margin-left:0.3rem">[CUSTOM]</span>':''}</span><span style="display:flex;align-items:center">${modBadge}${modSel}<button onclick="kickBot('${b.id}')" style="background:rgba(255,0,110,0.2);border:1px solid rgba(255,0,110,0.4);color:#ff006e;border-radius:4px;padding:0.15rem 0.5rem;cursor:pointer;font-size:0.7rem;margin-left:0.3rem">KICK</button></span></div>`;
@@ -2707,8 +3839,8 @@ function updatePlayerList(players){
     const mode = (playerModes[p.id] || 'tetris').toUpperCase();
     const modeColor = mode==='TETRIS'?'var(--neon-cyan)':'var(--neon-pink)';
     const mod = playerMods[p.id] || 'none';
-    const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
-    const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
+    const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
+    const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
     const modBadge = mod!=='none'?`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`:'';
     return `<div class="player-item">
       <div class="player-avatar" style="${p.isBot?'background:rgba(255,190,11,0.2);border-color:rgba(255,190,11,0.5);color:#ffbe0b':''}">${p.name[0].toUpperCase()}</div>
@@ -2723,12 +3855,21 @@ function updatePlayerList(players){
 }
 
 // ---- Countdown then start ----
-socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSettings:rs,shogiMode:sm,isSolo:solo,allspinMode:asm,fortyLineMode:flm,cheeseMode:chm,blitzMode:blm,fourWideMode:fwm,puyotetMode:ptm,batchComboMode:bcm,quickPlayMode:qpm,boardRows:br,playerModes:pm,playerMods:pmod})=>{
+socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSettings:rs,shogiMode:sm,isSolo:solo,allspinMode:asm,fortyLineMode:flm,cheeseMode:chm,blitzMode:blm,fourWideMode:fwm,puyotetMode:ptm,batchComboMode:bcm,sevenPointMode:spm,pointMatch:pmatch,quickPlayMode:qpm,rankedMode:rkm,rankPointMatch:rpm,boardRows:br,playerModes:pm,playerMods:pmod})=>{
+  // 死亡→ロビー復帰後の自動再開を遮断する（自分がPLAYを押した場合のみ許可）
+  if(qpAwaitingStart&&!qpStartRequested&&isHost){
+    console.log('[QP] auto game_start ignored (waiting for explicit PLAY)');
+    qpStartRequested=false;
+    return;
+  }
+  qpAwaitingStart=false;
+  qpStartRequested=false;
   // ゲーム開始時は非アクティブタイマーをクリア
   if(_roomInactivityTimer)clearTimeout(_roomInactivityTimer);
   _removeInactivityBtn();
+  const rcOverlay=document.getElementById('round-curtain-overlay');if(rcOverlay)rcOverlay.classList.remove('open');
   // 観戦モードをリセット（前の試合で観戦モードになっていた場合）
-  isSpectator=false;
+  if(!_joinedAsSpectator)isSpectator=false;
   const sb=document.getElementById('spectate-banner');if(sb)sb.remove();
   roomPlayers=players;
   mutationMode=!!mu;
@@ -2745,11 +3886,23 @@ socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSet
   slowMode=!!(rs&&rs.slowMode);
   season1Mode=!!(rs&&rs.season1Mode);
   batchComboMode=!!bcm;
+  pointMatch=pmatch||null;
   if(pm) playerModes=pm;
   if(pmod) playerMods=pmod;
   if(rs)roomSettings={...roomSettings,...rs};
   quickPlayMode=!!(qpm||(rs&&rs.quickPlayMode));
-  if(quickPlayMode){qpMatchReset();qpMatchEnded=false;_qpMatchStartMs=performance.now();qpDestroyStarfield();}
+  rankedMode=!!rkm||!!(rs&&rs.rankedMode);
+  if(rankedMode){quickPlayMode=false;lastRankResult=null;}
+  if(rankedMode&&rpm){rankPointTarget=rpm.target||rankPointTarget;rankPoints=rpm.points||{};}
+  syncRankBadge();
+  if(rankedMode){
+    const qh=document.getElementById('qp-hud');if(qh)qh.style.display='none';
+    const qr=document.getElementById('qp-rank');if(qr)qr.style.display='none';
+    const rh=document.getElementById('ranked-hud');if(rh)rh.style.display='flex';
+    qpMatchEnded=false;_qpMatchStartMs=performance.now();qpDestroyStarfield();
+    startRankedStatsTicker();
+  } else if(quickPlayMode){qpMatchReset();qpResetMissionRuntime();qpMatchEnded=false;_qpMatchStartMs=performance.now();qpDestroyStarfield();}
+  if(_joinedAsSpectator){setupSpectatorView(players,null,quickPlayMode);return;}
   // ── MOD: Snow ── 4x4から開始し、送ったラインに応じて盤面が広がる（ぷよ側では無効）
   const _isPuyoSelf = (pm&&pm[myId]==='puyo')||(playerModes&&playerModes[myId]==='puyo')||myGameMode==='puyo';
   const _snowOn = !_isPuyoSelf && (myHasMod('snow') || !!(pmod && pmod[socket.id]==='snow'));
@@ -2761,7 +3914,7 @@ socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSet
     ReplayRecorder.start({
       players, bagSeed, myId, playerName: myName,
       roomPlayers: [...roomPlayers],
-      mode: quickPlayMode ? 'quickplay' : (roomSettings.puyotetMode?'puyotet':'multi'),
+      mode: rankedMode ? 'ranked' : quickPlayMode ? 'quickplay' : (roomSettings.puyotetMode?'puyotet':'multi'),
       dropMode: !!(roomSettings&&roomSettings.dropMode),
     });
   }
@@ -2956,6 +4109,19 @@ const KICK_JLSTZ={'0->1':[[-1,0],[-1,1],[0,-2],[-1,-2]],'1->0':[[1,0],[1,-1],[0,
 const KICK_I={'0->1':[[1,0],[-2,0],[-2,-1],[1,2]],'1->0':[[-1,0],[2,0],[-1,-2],[2,1]],'1->2':[[-1,0],[2,0],[-1,2],[2,-1]],'2->1':[[-2,0],[1,0],[-2,1],[1,-2]],'2->3':[[2,0],[-1,0],[2,1],[-1,-2]],'3->2':[[1,0],[-2,0],[1,2],[-2,-1]],'3->0':[[1,0],[-2,0],[1,-2],[-2,1]],'0->3':[[-1,0],[2,0],[-2,-1],[2,1]]};
 const KICK_I_180=[[0,-1],[1,0],[0,1],[-1,0]];
 const PIECE_TYPES=['I','O','T','S','Z','J','L'];
+const PLAYER_CELL_SET=new Set(PIECE_TYPES);
+function isPlayerPlacedCellValue(c){return typeof c==='string'&&PLAYER_CELL_SET.has(c);}
+function isGarbageCellValue(c){return c==='G'||c==='R'||c==='X'||(typeof c==='number'&&c>=1&&c<=10);}
+function isGarbageOnlyBoard(board){
+  let sawGarbage=false;
+  for(const row of board){
+    for(const c of row){
+      if(isPlayerPlacedCellValue(c))return false;
+      if(isGarbageCellValue(c))sawGarbage=true;
+    }
+  }
+  return sawGarbage;
+}
 
 // ---- Seeded Bag ----
 class Bag{
@@ -2996,7 +4162,7 @@ function rotateMatrix(matrix, dir) {
 let gameState=null,gameApp=null,renderer=null;
 
 // ミノのスポーン位置: 枠上部より1マス上にスポーン
-const SPAWN_Y = HIDDEN - 2; // board[HIDDEN-2] = 枠上部の2マス上
+const SPAWN_Y = HIDDEN - 4; // board[HIDDEN-4] = 枠上部の4マス上
 
 class TetrisGame{
   constructor(bagSeed){
@@ -3056,13 +4222,14 @@ class TetrisGame{
     this._towerHUDT = null;
     this._lsRiseQueue = null;     // Last Stand: せり上がり中の未適用ゴミ行（消した分を相殺するため）
     this._lsAccWinStart=null;     // Last Stand: 10秒蓄積窓の開始時刻(未開始ならnull)
-    this._lsAccLines=0;           // Last Stand: 現在の窓に溜まったライン数(2倍後)
+    this._lsAccLines=0;           // Last Stand: 現在の窓に溜まったライン数(3倍後)
     this._lsAccTimer=null;        // Last Stand: 7秒判定/投入開始のsetTimeout
     this._lsFromId=null;          // Last Stand: 窓開始時の送信元
     this._lsMarkCount=0;          // Last Stand: 拡張マーク数(0=対象外/1/2)
     this._lsFlushAt=0;            // Last Stand: キュー投入開始時刻
-    this._lsCarryLines=0;         // Last Stand: 拡張マーク後に送られてきた持ち越しライン数(2倍後)
+    this._lsCarryLines=0;         // Last Stand: 拡張マーク後に送られてきた持ち越しライン数(3倍後)
     this._lsCarryFromId=null;     // Last Stand: 持ち越しラインの送信元
+    this._lsHoleCol=undefined;    // Last Stand: 現在の窓の穴位置（矢印表示用）
     this._helmetHoleBase = undefined; // Helmet: 直列ゴミの穴ベース列（次キューごとに±1ずつ蛇行）
     // 注意: _helmetBiased は constructor冒頭で決定済み（ここで上書きしない）
     this._helmetStreak = 0;           // Helmet: 偏りミノの連続残り（冒頭で0初期化済み）
@@ -3086,6 +4253,16 @@ class TetrisGame{
         const hc=Math.floor(Math.random()*cols);
         this.garbageQueue.push({lines:1,fromId:socket.id,readyAt:rt,holeCol:hc,holes3:0,scatteredHole:true});
       }
+    }
+    if(myHasMod('laststand')){
+      // Last Stand: 開始時に永久ゴミ6段が盤面下に出現する
+      const cols=getGameCols();
+      this._qpPermanentGarbage=(this._qpPermanentGarbage||0)+6;
+      for(let i=0;i<6;i++){
+        this.board.push(Array(cols).fill('R'));
+        this.board.shift();
+      }
+      this._anchorHardDuoPermanent();
     }
     if(myHasMod('dice')){
       // Dice: 開始時に10ライン分のゴミ（各行7穴）をキューに溜める
@@ -3133,6 +4310,8 @@ class TetrisGame{
   }
 
   spawnPiece(){
+    this._spawnAt=performance.now(); // DCD(ミノ出現直後のDAS遅延)基準時刻
+    this._spawnDasFrame=_gameFrameCount; // フレーム数設定用
     this.pieceCount++;
     this._lockResetCount=0;
     this._updateStats();
@@ -3187,7 +4366,7 @@ class TetrisGame{
       this.pps = this.pieceCount / elapsedSec;
       this.apm = (this.totalAttackSent / elapsedSec) * 60;
       // TETR.IO VS Score = (Attack + Garbage Cleared) / Time(s) * 60
-      this.vs = ((this.totalAttackSent + this.totalGarbageCleared) / elapsedSec) * 60;
+      this.vs = ((this.totalAttackSent + this.totalGarbageCleared) / Math.max(1, this.pieceCount)) * this.pps * 100;
     }
   }
 
@@ -3438,7 +4617,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       base=this._lockHalf?Math.min(this.lockDelay,500):this.lockDelay;
     }
     const ffRed=0;
-    const delay=Math.max(40,base-40*(this._lockResetCount||0)-ffRed);
+    const delay=Math.max(40,base-ffRed); // ロック遅延はリセットで減衰させない（15回リセットで強制設置）
     this._lockDelayActual=delay;
     this.lockTimer=setTimeout(()=>{if(!this.isValid(this.current,0,1))this.lockPiece();},delay);
   }
@@ -3525,13 +4704,17 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       }
       if(this._bombCells.length===0)this._bombCells=null;
     }
+    const _placedCells=[];
     for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
       if(!shape[r][c])continue;
       const ny=this.current.y+r,nx=this.current.x+c;
-      if(ny>=0&&ny<ROWS+HIDDEN&&nx>=0&&nx<cols)this.board[ny][nx]=this.current.type;
+      if(ny>=0&&ny<ROWS+HIDDEN&&nx>=0&&nx<cols){this.board[ny][nx]=this.current.type;_placedCells.push({x:nx,y:ny});}
     }
+    renderer&&renderer.onLockStar&&renderer.onLockStar(_placedCells);
     const isMini = spinType && spinType.startsWith('MINI');
     if(wasSpin){
+      // スピン時にも四芒星を出す（設置セル）
+      if(_placedCells&&_placedCells.length)renderer&&renderer.onLockStar&&renderer.onLockStar(_placedCells);
       SFX.spinLock();
       playNoise(0.025,0.5,2500);
       socket.emit('spin_effect',{spinType});ReplayRecorder.record('spin_effect',{spinType});renderer&&renderer.onSpinSparkle(this._lockX,this._lockY,this._lockType,spinType);
@@ -3539,7 +4722,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     else SFX.lock();
     this.clearLines();
 
-    qpMissionEvent({type:'place',pieceType:this._lockType,rotation:this._lockRot,x:this._lockX,y:this._lockY,linesCleared:this._lastLinesCleared||0,spinType:wasSpin?spinType:null,isMini,holdUsed:this.holdUsed,moved:this._wasMoved,rotated:this._wasRotated,ccwOnly:this._ccwOnly!==false,softDropHeld:!!keyState[_kb('softDrop')],dasHeld:!!dasActive});
+    qpMissionEvent({type:'place',pieceType:this._lockType,rotation:this._lockRot,x:this._lockX,y:this._lockY,linesCleared:this._lastLinesCleared||0,spinType:wasSpin?spinType:null,isMini,holdUsed:this.holdUsed,moved:this._wasMoved,rotated:this._wasRotated,ccwOnly:this._ccwOnly!==false,softDropHeld:!!keyState[_kb('softDrop')],dasHeld:dasState.dir !== 0});
 
     // 相殺後に残ったゴミを適用（コンボ中はclearLines内の相殺でキャンセルされる）
     if (this.alive) this._applyReadyGarbage();
@@ -3630,12 +4813,13 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     const rawIsSpin=!!this.lastSpin;
     let spinType=this.lastSpinType,isSpin=rawIsSpin&&!is180Spin,isMini=spinType&&spinType.startsWith('MINI'),isTSpin=this.lastSpin==='T';
 
-    let allClear=false;
+    let allClear=false,colorClear=false;
     if(count>0){
       const testBoard=this.board.map(r=>[...r]);
       const desc=[...cleared].sort((a,b)=>b-a);
       for(const idx of desc)testBoard.splice(idx,1);
       allClear=testBoard.every(row=>row.every(c=>c===0));
+      colorClear=!allClear&&isGarbageOnlyBoard(testBoard);
     }
 
     if(count>0){
@@ -3668,6 +4852,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           for(const idx of desc)this.board.splice(idx,1);
           for(let i=0;i<count;i++)this.board.unshift(Array(getGameCols()).fill(0));
           while(this.board.length>ROWS+HIDDEN&&this.board[0].every(c=>c===0))this.board.shift();
+          this._anchorHardDuoPermanent();
+          this._anchorPenaltyRows();
           renderer&&renderer.drawBoard();
         }, DICE_FREEZE_MS);
       } else {
@@ -3679,6 +4865,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
 
         // 空行のみトリム、ロック済みセルは保持
         while(this.board.length>ROWS+HIDDEN&&this.board[0].every(c=>c===0))this.board.shift();
+        this._anchorHardDuoPermanent();
+        this._anchorPenaltyRows();
       }
 
       // ── MOD: Magic ── ライン消去ごとに、盤面上のゴミ行の穴位置をランダム化
@@ -3689,27 +4877,41 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.combo++;this.ren++;
       if(this.ren>1)SFX.ren(this.ren);
 
-      // ── Attack Calculation (TETR.IO Standard) ───────────────────
+      // ── Attack Calculation (基本攻撃力 + コンボ + B2Bボーナス) ────
       const isPenta=count===5;
-      const isB2Bable = season1Mode ? (isTSpin || count===4 || isPenta || allClear) : (count===4 || isPenta || (isSpin) || allClear);
+      const isB2Bable = season1Mode ? (isTSpin || count===4 || isPenta || allClear || colorClear) : (count===4 || isPenta || (isSpin) || allClear || colorClear);
       const wasB2B = this.b2b;
       const isB2B = wasB2B && isB2Bable;
-      
-      let attack=0;
+
+      // 基本攻撃力: single0/double1/triple2/quad3 / T-spin single2,double4,triple6
+      let baseAttack=0;
       if(isPenta){
-        attack=6;
+        baseAttack=6;
       }
       else{
         const isNonTSpin=isSpin&&!isTSpin&&count>0;
-        const allspinActive=myHasMod('allspin')||myHasMod('warlock');
-        if(isTSpin&&!isMini) attack={1:2,2:3,3:5}[count]||0;
-        else if(isTSpin&&isMini) attack={1:1,2:1}[count]||0;
-        else if(isNonTSpin&&allspinActive) attack=count*2;
-        else if(isNonTSpin) attack=count;
-        else attack={1:0,2:1,3:2,4:3}[count]||0;
-        // クイックプレイ限定: 通常1ライン消しでも1ライン送れる（botもプレイヤーも）
-        if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&count===1&&attack===0){ attack=1; }
+        if(isTSpin&&!isMini) baseAttack={1:2,2:4,3:6}[count]||0;
+        else if(isTSpin&&isMini) baseAttack={1:1,2:1}[count]||0;
+        else if(isNonTSpin) baseAttack=({1:0,2:1,3:2,4:3}[count]||count-1);
+        else baseAttack={1:0,2:1,3:2,4:3}[count]||0;
       }
+
+      // コンボ数（0基準: 連続消去の1本目が0 / UIのCOMBO表示と同じ）
+      // Magic MOD: ren-1 を用いる
+      const _magicRen=myHasMod('magic');
+      const comboCount=_magicRen?Math.max(0,this.ren-1):this.combo;
+
+      // コンボ計算済み攻撃力（基本攻撃力>=1: 基本*(1+0.25*コンボ) / 基本0: ln式）
+      let attack=0;
+      if(baseAttack>=1){
+        attack=Math.floor(baseAttack*(1+0.25*comboCount));
+      }else if(comboCount<=1){
+        attack=0;
+      }else{
+        attack=Math.floor(Math.log(1+1.25*comboCount));
+      }
+      // クイックプレイ限定: 0コンボのsingleは1（botもプレイヤーも）
+      if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&count===1&&baseAttack===0&&this.combo===0){ attack=1; }
 
       // B2B bonus
       let warlockB2bProtected=0; // Warlock: B2B+2 は後段の半減で目減りしないよう保護
@@ -3717,11 +4919,11 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         this._b2bBreakHoles3 = 0;
         if(isB2Bable) attack += this.getSeason1B2BBonus(this.b2bCount);
       } else if(puyotetMode){
-        if(isB2B && attack > 0) attack += 1;
+        if(isB2B) attack += 1;
       } else {
         // Warlock MOD: B2Bボーナスは+2（通常は+1）
         const b2bBonus=myHasMod('warlock')?2:1;
-        if(isB2B && attack > 0) {
+        if(isB2B) {
           attack += b2bBonus;
           if(myHasMod('warlock')) warlockB2bProtected=b2bBonus;
         }
@@ -3734,20 +4936,10 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         }
       }
 
-      // ── Quad/TSD: adds ren directly (replaces combo bonus) ───
-      const _magicRen=myHasMod('magic');
-      if (count === 4 || (isTSpin && count === 2)) {
-        attack += _magicRen ? Math.max(0, this.ren - 1) : this.ren;
-      } else {
-        // ── Ren combo bonus (+1 every 4 ren / Magic時は ren-1) ──
-        const comboBonus = _magicRen ? Math.max(0, this.ren - 1) : Math.floor(Math.max(0, this.ren + 2) / 4);
-        attack += comboBonus;
-      }
-
       // ── PC bonus ──────────────────────────────────────────────
       if (allClear) {
         if (season1Mode || puyotetMode) {
-          attack = 10; // season1/puyotet: fixed 10
+          attack = 5; // season1/puyotet: fixed 5
         } else {
           attack += 5; // 5段 + tetris firepower stacks
         }
@@ -3869,6 +5061,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       // 相殺に使われたライン数
       const cancelledByGarbage = attack - cancelPower;
       this._lastCancelledByGarbage = cancelledByGarbage;
+      if(cancelledByGarbage>0 && renderer && typeof renderer.onGarbageCancelled==='function'){
+        renderer.onGarbageCancelled(cancelledByGarbage);
+      }
       // 送信される攻撃は相殺後の残り
       attack=cancelPower;
 
@@ -3931,8 +5126,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       // Update B2B state
       const prevB2bCount=this.b2bCount;
       if(isB2Bable){
-        if(this.b2b){this.b2bCount++;}
-        else {this.b2bCount=1;}
+        const b2bStep=colorClear?3:1;
+        if(this.b2b){this.b2bCount+=b2bStep;}
+        else {this.b2bCount=b2bStep;}
         this.b2b=true;
         if(this.b2bCount>1) SFX.b2b();
       }
@@ -3961,11 +5157,11 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       // ── MOD: Snow ── 送ったライン数に応じて盤面を広げる（描画の再構築は非同期で行う）
       this._checkSnowGrow();
       // 相手に視覚エフェクトを送信
-      const lcEv={count,spinType,isB2B:isB2B||false,b2bCount:this.b2bCount,ren:this.ren,allClear,attack,
+      const lcEv={count,spinType,isB2B:isB2B||false,b2bCount:this.b2bCount,ren:this.ren,allClear,colorClear,attack,
         lockX:this._lockX,lockY:this._lockY,lockType:this._lockType,lockRot:this._lockRot};
       socket.emit('line_clear_effect',lcEv);
       ReplayRecorder.record('line_clear_effect',lcEv);
-      qpMissionEvent({type:'clear',count,spinType,isMini,pieceType:this._lockType,rotation:this._lockRot,lockX:this._lockX,lockY:this._lockY,ren:this.ren,b2bCount:this.b2bCount,allClear,attack,garbageCleared:garbageCountInClear,cancelled:cancelledByGarbage,holdPiece:this.holdPiece,holdUsed:this.holdUsed,moved:this._wasMoved,rotated:this._wasRotated});
+      qpMissionEvent({type:'clear',count,spinType,isMini,pieceType:this._lockType,rotation:this._lockRot,lockX:this._lockX,lockY:this._lockY,ren:this.ren,b2bCount:this.b2bCount,allClear,colorClear,attack,garbageCleared:garbageCountInClear,cancelled:cancelledByGarbage,holdPiece:this.holdPiece,holdUsed:this.holdUsed,moved:this._wasMoved,rotated:this._wasRotated});
 
       if(count===1)SFX.clear1();
       else if(count===2)SFX.clear2();
@@ -4052,16 +5248,19 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           const v=this.board[r][c];
           if(typeof v==='number'&&v>=1&&v<=10){
             if(v-1<=0){
-              // 耐久消滅: 通常ゴミ行に変換（穴はランダム）
+              // 耐久消滅: 通常ゴミ行に変換（穴はランダム）。ペナルティ行は盤面下固定を保つ
               const holeCol=Math.floor(Math.random()*cols);
-              this.board[r]=Array(cols).fill('G');
-              this.board[r][holeCol]=0;
+              const nr=Array(cols).fill('G');
+              nr[holeCol]=0;
+              if(this.board[r]&&this.board[r]._qpPenalty)nr._qpPenalty=true;
+              this.board[r]=nr;
             } else {
               this.board[r][c]=v-1;
             }
           }
         }
       }
+      this._anchorPenaltyRows();
     }
 
     // ── AllSpin / Warlock Penalty: 同数連続ライン消去でペナルティ ──
@@ -4090,8 +5289,10 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           const WL_RELEASE=10;
           for(let i=0;i<2;i++){
             const dRow=Array(cols).fill(WL_RELEASE);
+            dRow._qpPenalty=true;
             this._pushRow(dRow);this.board.shift();
           }
+          this._anchorPenaltyRows();
           if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-2);this._garbagePushY+=2;}
           renderer&&renderer.onGarbageApplied(2);
           renderer&&renderer.onGarbageRowAdded(2);
@@ -4099,7 +5300,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           // AllSpin: 耐久ゴミ1段
           const cols=getGameCols();
           const dRow=Array(cols).fill(8);
+          dRow._qpPenalty=true;
           this._pushRow(dRow);this.board.shift();
+          this._anchorPenaltyRows();
           if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
           renderer&&renderer.onGarbageApplied(1);
           renderer&&renderer.onGarbageRowAdded(1);
@@ -4152,10 +5355,12 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this._lockedInDanger=false;
     const _linesCleared=this._lastLinesCleared||0;
     // クイックプレイ: ライン消去と同時に星を流す（サーバー確認待ちの遅延をなくす）
-    // expert mode: 相殺したラインでは登れない（m/climb speedを上げない）
-    const expertNoClimb = quickPlayMode && !!(roomSettings&&roomSettings.expertMode) && (this._lastCancelledByGarbage||0)>0;
-    if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&_linesCleared>0&&!this._pendingGameOver&&!expertNoClimb){
-      qpLocalClearBoost(_linesCleared);
+    // expert/drop: 相殺したラインは登らない（m/climb speedを上げない）→ 星の加速も送った分だけ
+    const _cancelledLines=this._lastCancelledByGarbage||0;
+    const _noCancelledXp=(roomSettings&&roomSettings.expertMode)||_qpDropMode;
+    const _boostLines=_noCancelledXp?Math.max(0,_linesCleared-_cancelledLines):_linesCleared;
+    if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&_boostLines>0&&!this._pendingGameOver){
+      qpLocalClearBoost(_boostLines);
     }
     // CLUTCH: 上部ギリギリでラインを消して初めてクラッチ
     // ── Defeat notification (just a message, no game over) ──
@@ -4177,7 +5382,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.alive=false;this._pendingGameOver=false;
       if(this._badholeCheck){clearInterval(this._badholeCheck);this._badholeCheck=null;}
       this._destroyTower();
-      if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
+      if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
     }
   }
 
@@ -4224,13 +5429,15 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   _applyGarbageAnimated(armed,total){
     // 穴位置でグループ化
     const groups=[];
+    const em=_qpHardDuoEvent&&_qpHardDuoEvent.messiness;
+    const hardSer=(quickPlayMode&&em!==undefined&&em!==null)?Math.max(0,1-em/100):null;
     for(const chunk of armed){
       const col=(chunk.helmet&&chunk.holeBase!==undefined)?chunk.holeBase:(chunk.holeCol!==undefined?chunk.holeCol:Math.floor(Math.random()*getGameCols()));
       let merged=false;
       for(const g of groups){
         if(g.col===col){g.count+=chunk.lines;merged=true;break;}
       }
-      if(!merged)groups.push({col,count:chunk.lines,fromPuyo:!!chunk.fromPuyo,dice:!!chunk.dice,diceHoles:chunk.diceHoles,helmet:!!chunk.helmet,holeBase:chunk.holeBase,end:!!chunk.end,seriality:(chunk.seriality!==undefined&&chunk.seriality!==null)?chunk.seriality:0.3});
+      if(!merged)groups.push({col,count:chunk.lines,fromPuyo:!!chunk.fromPuyo,dice:!!chunk.dice,diceHoles:chunk.diceHoles,helmet:!!chunk.helmet,holeBase:chunk.holeBase,end:!!chunk.end,seriality:hardSer!==null?hardSer:((chunk.seriality!==undefined&&chunk.seriality!==null)?chunk.seriality:0.3)});
     }
     // 各グループの行データを作成
     const groupRows=groups.map(g=>{
@@ -4260,6 +5467,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
             holeCol=this._puyoHoleCol(g.col, cols);
           }else if(this._lastGarbageHoleCol>=0&&Math.random()<g.seriality){
             holeCol=this._lastGarbageHoleCol;
+          }else if(hardSer!==null){
+            holeCol=Math.floor(Math.random()*cols);
           }else{
             holeCol=g.col;
           }
@@ -4289,11 +5498,13 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   }
 
   // duo hard: 相方からの直列穴ゴミをキュー・アニメーション無しで即座に盤面へ出現させる
-  applyGarbageDirect(lines,fromId,holeCol){
+  applyGarbageDirect(lines,fromId,holeCol,seriality){
     lines=lines|0;
     if(lines<=0)return;
     const cols=getGameCols();
-    const ch=(holeCol!==undefined&&holeCol!==null)?holeCol:Math.floor(Math.random()*cols);
+    let ch=(holeCol!==undefined&&holeCol!==null)?holeCol:Math.floor(Math.random()*cols);
+    // 注意: 穴の維持/散らばり確率はサーバー側(qpSendFriendlyFire)で1回だけ適用済み。
+    // ここで行ごとに再度散らばらせると二重ばらけ(穴バラすぎ)になるため全行 same column。
     const rows=[];
     for(let i=0;i<lines;i++){
       const row=Array(cols).fill('G');
@@ -4322,6 +5533,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       apm: this.apm,
       vs: this.vs,
       garbageQueue: this.garbageQueue,
+      b2bCount: this.b2bCount,
       cheeseHandCount: cheeseMode ? cheeseHandCount : undefined,
       tiltAngle: renderer ? (renderer.tiltAngle||0) : 0,
       shakePower: renderer ? (renderer.shakePower||0) : 0,
@@ -4359,29 +5571,28 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       const canAdd=Math.min(g.lines,cap-linesToAdd);
       if(canAdd>0){
         const cols=getGameCols();
+        // ── 穴バラ判定: エントリごとに1回（倍率で行数が増えても判定は1回）。
+        // 倍率が行数を増やす前に判定を下し、増えた行は同じ判定に従う ──
+        let entryHole;
+        const _ser=(g.seriality!==undefined&&g.seriality!==null)?g.seriality:0.3;
+        if(this._lastGarbageHoleCol>=0&&Math.random()<_ser){
+          entryHole=this._lastGarbageHoleCol; // 前回の穴を維持（直列）
+        }else{
+          entryHole=g.holeCol!==undefined?g.holeCol:Math.floor(Math.random()*cols);
+        }
         for(let i=0;i<canAdd;i++){
           let holeCol;
-          // ── ぷよからのゴミ: 基本は固定穴、行ごとに15%でずれる ──
+          // ── ぷよからのゴミ: 基本は固定穴、行ごとに15%でずれる（独自挙動） ──
           if(g.fromPuyo){
             holeCol=this._puyoHoleCol(g.holeCol, cols);
           }
-          // ── Last Stand: 直列（全行同じ穴） ──
-          else if(g.laststandConsecutive){
-            holeCol=g.holeCol!==undefined?g.holeCol:Math.floor(Math.random()*cols);
-          }
-          // ── Warlock: 散らばった穴（各行ランダム） ──
+          // ── Warlock: 散らばった穴（各行ランダム・独自挙動） ──
           else if(g.scatteredHole){
             holeCol=g.holeCol!==undefined?g.holeCol:Math.floor(Math.random()*cols);
           }
-          // ── Helmet: 2つ隣り合わせの穴（holeBase と holeBase+1） ──
-          else if(g.helmet){
-            holeCol=g.holeBase!==undefined?g.holeBase:Math.floor(Math.random()*cols);
-          }
-          // ── 通常 / holes3 ──
-          else if(this._lastGarbageHoleCol>=0&&Math.random()<(g.seriality!==undefined&&g.seriality!==null?g.seriality:0.3)){
-            holeCol=this._lastGarbageHoleCol;
-          }else{
-            holeCol=g.holeCol!==undefined?g.holeCol:Math.floor(Math.random()*cols);
+          // ── 通常 / Last Stand / Helmet: エントリ判定に従う ──
+          else{
+            holeCol=entryHole;
           }
           if(g.holes3){
             const shiftInterval = Math.max(1, g.holes3);
@@ -4421,10 +5632,15 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           if(myHasMod('rock') && !g.end){
             for(let c=0;c<cols;c++) row[c]='R';
           }
+          // ── Block: 一気に出る（laststandの1段ずつのせり上がりより優先） ──
           // ── Last Stand / Quick Play: 0.2秒ごとに1段ずつ出現 ──
-          if(g.laststandConsecutive){
+          if(g.block){
+            this._pushRow(row);this.board.shift();
+            this.totalGarbageReceived++;
+            if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
+          }else if(g.laststandConsecutive){
             lsRows.push(row);
-          }else if(quickPlayMode&&!(roomSettings&&roomSettings.expertMode)&&!g.block){
+          }else if(quickPlayMode&&!(roomSettings&&roomSettings.expertMode)&&!_qpDropMode){
             qpRows.push(row);
           }else{
             this._pushRow(row);this.board.shift();
@@ -4457,7 +5673,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           this.totalGarbageReceived++;
           if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
           renderer&&renderer.onGarbageRowAdded(1);
-          if(this._lsRiseQueue.length>0)setTimeout(applyLsRow,200);
+          if(this._lsRiseQueue.length>0)setTimeout(applyLsRow,100);
           else this._lsRiseQueue=null;
         };
         applyLsRow();
@@ -4484,7 +5700,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.totalGarbageReceived++;
       if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
       if(renderer&&renderer.onGarbageRowAdded)renderer.onGarbageRowAdded(1);
-      if(q.length>0)setTimeout(applyOne,200);
+      if(q.length>0)setTimeout(applyOne,100);
       else this._qpRiseQueue=null;
     };
     applyOne();
@@ -4503,6 +5719,32 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   _pushRow(row){
     this.board.push(row);
     if(this._towerPermanent>0)this._anchorTowerPermanent();
+    if(this._qpPermanentGarbage>0)this._anchorHardDuoPermanent();
+    this._anchorPenaltyRows();
+  }
+
+  // AllSpin/Warlock のペナルティ行（耐久ゴミ）は盤面下（床）に固定する
+  _anchorPenaltyRows(){
+    const pRows=[];
+    for(let r=this.board.length-1;r>=0;r--){
+      const row=this.board[r];
+      if(row&&row._qpPenalty){pRows.unshift(row);this.board.splice(r,1);}
+    }
+    if(pRows.length===0)return;
+    this.board.push(...pRows);
+  }
+
+  _anchorHardDuoPermanent(){
+    if(!this._qpPermanentGarbage)return;
+    const perm=[];
+    for(let r=this.board.length-1;r>=0;r--){
+      const row=this.board[r];
+      if(row&&row.every(c=>c==='R')){perm.unshift(row);this.board.splice(r,1);}
+    }
+    if(!perm.length)return;
+    const cols=getGameCols();
+    while(this.board.length+perm.length<ROWS+HIDDEN)this.board.unshift(Array(cols).fill(0));
+    this.board.push(...perm);
   }
 
   // 盤面中の全 'X' 行を集め、最下段(床)に再配置する（長さ中立）。
@@ -4544,25 +5786,26 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
 
   // Last Stand: 溜めたラインをキューへ投入する。
   // 拡張時は 4+4+余り に再構成し0.2秒間隔で、通常時は送られたまま一括投入。
+  // 穴は窓ごとに1つだけ（全部同じ穴 → 綺麗になる）。block MOD保持時は一括出現。
   _flushLastStandWindow(){
     if(this._lsAccTimer){clearTimeout(this._lsAccTimer);this._lsAccTimer=null;}
     if(!this.alive){this._lsAccWinStart=null;this._lsAccLines=0;this._lsFromId=null;this._lsMarkCount=0;this._lsFlushAt=0;this._lsCarryLines=0;this._lsCarryFromId=null;return;}
     const n=this._lsAccLines;
     if(n>0){
+      const holeCol=(this._lsHoleCol!==undefined&&this._lsHoleCol!==null)?this._lsHoleCol:Math.floor(Math.random()*getGameCols());
+      const block=myHasMod('block');
       if(this._lsMarkCount>=1){
         // 拡張: 4+4+余り に再構成して0.2秒間隔で投入
         const sizes=[4,4,Math.max(0,n-8)];
         let t=0;
         for(const s of sizes){
           if(s<=0)continue;
-          const holeCol=Math.floor(Math.random()*getGameCols());
-          this.garbageQueue.push({lines:s,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000+t,holeCol,holes3:0,laststandConsecutive:true});
+          this.garbageQueue.push({lines:s,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000+t,holeCol,holes3:0,laststandConsecutive:true,block});
           t+=200;
         }
       }else{
-        // 通常: 送られたまま(ランダムな穴)一括投入(2秒後から出現準備完了)
-        const holeCol=Math.floor(Math.random()*getGameCols());
-        this.garbageQueue.push({lines:n,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000,holeCol,holes3:0,laststandConsecutive:true});
+        // 通常: 送られたまま一括投入(2秒後から出現準備完了)
+        this.garbageQueue.push({lines:n,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000,holeCol,holes3:0,laststandConsecutive:true,block});
       }
     }
     this._lsAccLines=0;
@@ -4570,6 +5813,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this._lsFromId=null;
     this._lsMarkCount=0;
     this._lsFlushAt=0;
+    this._lsHoleCol=undefined;
     // 拡張マーク後に送られてきたラインは現在の窓に含めず、次の窓へ持ち越す（即座に次の窓を開始）
     if(this._lsCarryLines>0){
       this._lsAccWinStart=performance.now();
@@ -4577,6 +5821,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this._lsFromId=this._lsCarryFromId||null;
       this._lsCarryLines=0;
       this._lsCarryFromId=null;
+      this._lsHoleCol=Math.floor(Math.random()*getGameCols());
       this._lsAccTimer=setTimeout(()=>this._evalLastStandTier(),7000);
     }
   }
@@ -4772,8 +6017,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     // ── duo hard: 全行同じholeColの直列穴・待ちなし即時（MODによる再ロールより優先） ──
     if(duoHard){
       const ch=(holeCol!==undefined&&holeCol!==null)?holeCol:Math.floor(Math.random()*getGameCols());
+      const ser=(seriality===undefined||seriality===null)?1:Math.max(0,Math.min(1,seriality));
       const readyAt=performance.now();
-      while(lines>0){const chunk=Math.min(lines,10);this.garbageQueue.push({lines:chunk,fromId,readyAt,holeCol:ch,holes3:0,duoHard:true});lines-=chunk;}
+      while(lines>0){const chunk=Math.min(lines,10);this.garbageQueue.push({lines:chunk,fromId,readyAt,holeCol:ch,holes3:0,duoHard:true,seriality:ser});lines-=chunk;}
       return;
     }
     // ── MOD: Tower (受ける側) ── 受けるゴミ量を階層で乗算
@@ -4785,6 +6031,13 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.garbageQueue.push({lines,fromId,readyAt,holeCol,holes3:holes3||0});
       return;
     }
+    // ── MOD: Block (受ける側) ── 3秒待ってから一括出現（laststandより優先。溜めずに一気にせり上がる） ──
+    if(has('block')){
+      const readyAt=performance.now()+3000;
+      const holeCol=Math.floor(Math.random()*getGameCols());
+      this.garbageQueue.push({lines,fromId,readyAt,holeCol,holes3:holes3||0,block:true});
+      return;
+    }
     // ── MOD: Last Stand (受ける側) ── 10秒間ためる。7秒時点で10ライン以上なら拡張(再構成+マーク) ──
     if(has('laststand')){
       if(this._lsAccWinStart==null){
@@ -4792,14 +6045,16 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         this._lsAccLines=0;
         this._lsFromId=fromId;
         this._lsMarkCount=0;
+        // 穴位置は窓ごとに1つだけ決める（以降のゴミも同じ穴 → 綺麗になる／矢印表示も正確）
+        this._lsHoleCol=Math.floor(Math.random()*getGameCols());
         this._lsAccTimer=setTimeout(()=>this._evalLastStandTier(),7000);
       }
       // 拡張マーク発動後は現在の窓を凍結（増えない）。その間に来たラインは次の窓へ持ち越す
       if(this._lsMarkCount>=1){
-        this._lsCarryLines+=lines*2;
+        this._lsCarryLines+=lines*3;
         if(this._lsCarryFromId===null)this._lsCarryFromId=fromId;
       }else{
-        this._lsAccLines+=lines*2;
+        this._lsAccLines+=lines*3;
       }
       return;
     }
@@ -4818,13 +6073,6 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         const hc=Math.floor(Math.random()*getGameCols());
         this.garbageQueue.push({lines:1,fromId,readyAt,holeCol:hc,holes3:0,scatteredHole:true});
       }
-      return;
-    }
-    // ── MOD: Block (受ける側) ── 3秒待ってから一括出現（下から1段ずつせり上がるアニメーションなし）
-    if(has('block')){
-      const readyAt=performance.now()+3000;
-      const holeCol=Math.floor(Math.random()*getGameCols());
-      this.garbageQueue.push({lines,fromId,readyAt,holeCol,holes3:holes3||0,block:true});
       return;
     }
     // ── MOD: Messiness (受ける側) ── 受けるゴミの穴が乱雑(アナバラ)・出現まで3秒
@@ -4968,7 +6216,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           if(this.isValid(t)){this.current.y=_spawnBaseY+yOff;found=true;break;}
         }
         if(!found){
-          this.alive=false;if(!isOfflineSolo){socket.emit("game_over",{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
+          this.alive=false;if(!isOfflineSolo){socket.emit("game_over",{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
         }
       }
     }else{
@@ -4979,7 +6227,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         this.alive=false;this._pendingGameOver=false;
         if(this._badholeCheck){clearInterval(this._badholeCheck);this._badholeCheck=null;}
         this._destroyTower();
-        if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
+        if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
       }
     }
     this.cancelLock();SFX.hold();
@@ -5005,6 +6253,12 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       // 1500mで1.5倍になるよう、1ステップあたり (1 + steps * 0.1) で割る (=速度が1.5倍になる)
       const altMult=1 + steps * 0.1;
       msPerDrop/=altMult;
+    }
+
+    if(quickPlayMode){
+      const elapsedSec=Math.max(0,(performance.now()-(this.startTime||performance.now()))/1000);
+      const g=0.02+elapsedSec*0.0005;
+      msPerDrop=1000/(g*60);
     }
 
     // ── MOD: Gravity (自プレイヤー) ── 置いたブロック数ぶん1.1倍ずつ落下速度アップ
@@ -5100,6 +6354,27 @@ function initGame(players,bagSeed){
   _allspinConsecType=null;_allspinConsecCount=0; // reset AllSpin penalty
   _warlockB2bBonus=0;_badholeNextAtk2x=false;_badholeGarbageCleared=false;
   setupInput();
+
+  // Create/reset PIXI app and renderer
+  _recalcBoardSize();
+  if(gameApp){try{gameApp.destroy(true);}catch(e){}gameApp=null;}
+  const container=document.getElementById('pixi-container');
+  container.innerHTML='';
+  const W=container.clientWidth||window.innerWidth,H=container.clientHeight||window.innerHeight;
+  const res=settings.quality==='minimum'||settings.quality==='low'?1:settings.quality==='medium'?1.5:settings.quality==='ultra'?2.5:2;
+  gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:true,antialias:settings.quality!=='minimum'&&settings.quality!=='low',resolution:res,autoDensity:true});
+  gameApp.ticker.maxFPS = settings.maxFPS||144;
+  container.appendChild(gameApp.view);
+  _applyBgImage();
+
+  gameState=new TetrisGame(bagSeed);
+  gameState._defeatCallback = (result) => {
+    addChatSystem('🔥 ' + (result === 'win' ? 'YOU DEFEATED THE OPPONENT!' : 'YOU WERE DEFEATED!'));
+  };
+  renderer=new GameRenderer(gameApp,roomPlayers,gameState);
+  renderer.drawBoard();renderer.drawGhost();renderer.drawCurrent();
+  renderer.drawNextPieces();renderer.drawHold();renderer.updateScoreUI();
+
   let lastTime=performance.now();
   let lastEmit=0;
   const EMIT_INTERVAL=50; // 50ms = 20fps で現在ミノ位置を送信
@@ -5108,6 +6383,8 @@ function initGame(players,bagSeed){
     const rawDt=Math.min(now-lastTime,100);
     lastTime=now;
     if(gameState&&gameState.alive){
+      _gameFrameCount++;
+      processDAS(rawDt);
       gameState.updateGravity(rawDt);
       // 現在ミノ位置を定期的にリアルタイム送信
       if(now-lastEmit>=EMIT_INTERVAL){
@@ -5751,6 +7028,7 @@ function initFortyLineGame(players, bagSeed) {
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
+      processDAS(rawDt);
       gameState.updateGravity(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
@@ -5911,6 +7189,7 @@ function initCheeseGame(players, bagSeed) {
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
+      processDAS(rawDt);
       gameState.updateGravity(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
@@ -6046,6 +7325,7 @@ function initBlitzGame(players, bagSeed) {
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
+      processDAS(rawDt);
       gameState.updateGravity(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
@@ -7082,6 +8362,7 @@ function initAllSpinGame(players, bagSeed) {
     const rawDt = Math.min(now-lastTime, 100);
     lastTime = now;
     if(gameState && gameState.alive) {
+      processDAS(rawDt);
       gameState.updateGravity(rawDt);
       if(now-lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
@@ -7187,7 +8468,7 @@ TetrisGame.prototype.clearLines = function() {
       if(shogiMode) socket.emit('shogi_human_placed');
       if(!this.alive || this._pendingGameOver || allspinPendingGO) {
         this.alive = false; this._pendingGameOver = false;
-        if(!isOfflineSolo)socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived});_enterSpectateOnDeath();renderer && renderer.onGameOver();_offlineSoloGameOverAutoReturn();
+        if(!isOfflineSolo)socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();renderer && renderer.onGameOver();_offlineSoloGameOverAutoReturn();
       }
       return;
     }
@@ -7428,6 +8709,7 @@ class GameRenderer{
     }
     // QUICK PLAY: プレイ中の背景にも星を流す
     if((typeof quickPlayMode!=='undefined'&&quickPlayMode)||this._qpBgForce){
+      qpBgImagesInit(this);
       this._qpBgStarsG=new PIXI.Graphics();this.bgLayer.addChild(this._qpBgStarsG);
       this._qpBgStars=[];
       const n=settings.quality==='minimum'?60:settings.quality==='low'?120:220;
@@ -7450,7 +8732,7 @@ class GameRenderer{
   // ※実体はモジュール関数 qpSteamTextureMake()（PuyoRenderer と共有）
   _qpMakeSteamTexture(){ return qpSteamTextureMake(); }
   // プレイ中の背景の星（クライム速度に応じて流れる）→ qpBgStarsUpdateFor() と共有
-  _qpBgStarsUpdate(dt){ qpBgStarsUpdateFor(this,dt); }
+  _qpBgStarsUpdate(dt){ qpBgStarsUpdateFor(this,dt,this); }
   // 盤面下から流れる「湯気」→ qpRiseUpdateFor() と共有
   _qpRiseUpdate(dt){ qpRiseUpdateFor(this,dt); }
   _qpRecycleSteam(p){ qpRecycleSteamFor(this,p); }
@@ -7585,6 +8867,8 @@ class GameRenderer{
       const opSmokeLayer=new PIXI.Container();this.root.addChild(opSmokeLayer);
       // ゴミゲージ (ボード左側に縦棒)
       const gMeterGfx=new PIXI.Graphics();gMeterGfx.x=-8;gMeterGfx.y=0;cont.addChild(gMeterGfx);
+      const gMeterTxt=new PIXI.Text('',new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:Math.round(fSz*0.8),fill:0xff006e,fontWeight:'700'}));
+      gMeterTxt.anchor.set(1,0);gMeterTxt.x=-2;gMeterTxt.y=oBH+4;cont.addChild(gMeterTxt);
       // バッチコンボゲージ (ボード左側、ゴミゲージのさらに左)
       const batchGfx=new PIXI.Graphics();batchGfx.x=-18;batchGfx.y=0;cont.addChild(batchGfx);
       const batchTxt=new PIXI.Text('',new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:Math.round(fSz*0.8),fill:0x00f5ff,fontWeight:'700'}));
@@ -7595,7 +8879,7 @@ class GameRenderer{
         shakeX:0,shakeY:0,tilt:0,tiltTarget:0,dead:false,
         boardW:oBW,boardH:oBH,showAbove,isBot,
         gameOverTick:null,origXcenter:RX+oBW/2,origYcenter:by+oBH/2,
-        score:0,pps:0,apm:0,garbageLines:0,gMeterGfx,
+        score:0,pps:0,apm:0,garbageLines:0,gMeterGfx,gMeterTxt,
         garbageQueue:[],
         batchComboBuffer:0, // 相手のバッチコンボ蓄積量
         flashGfx,flashAlpha:0,
@@ -7644,8 +8928,13 @@ class GameRenderer{
       const sc=this._uiScale||1;
       const mw=BOARD_W*sc;
       const mainCX=this.mainBX+mw/2;
-      const bgAlive=this._isDuo?alive.filter(p=>p.id!==this._duoCompId):alive;
-      const visibleEnd=Math.min(bgAlive.length,8);
+      const myM=typeof qpMyDisplayM==='number'?qpMyDisplayM:(qpMyLastServerM||0);
+      const bgAlive=alive.filter(p=>{
+        if(this._isDuo&&p.id===this._duoCompId)return false;
+        const st=qpPlayerMap[p.id];
+        return Math.abs((st?st.m:0)-myM)<=300;
+      });
+      const visibleEnd=Math.min(bgAlive.length,10);
       // t(0..1)を左右の空き領域いっぱいのxへ写す（余白なし・決定的なので毎回同じ位置→ワープしない）
       const slotXFor=(t)=>{
         const boardW=this._opBW||120;
@@ -7842,36 +9131,33 @@ class GameRenderer{
     const sOffY=ui.sideUiOffsetY||0;
     const fsc=(ui.sideUiFontScale||100)/100;
     const px=this.mainBX+BOARD_W*sc+12,py=this.mainBY+sOffY;
-    this.uiCont=new PIXI.Container();this.uiCont.x=px;this.uiCont.y=py;this.root.addChild(this.uiCont);
+    const statBottom=196*fsc;
+    this.uiCont=new PIXI.Container();this.uiCont.x=this.mainBX-90*fsc;this.uiCont.y=this.mainBY+BOARD_H*sc-statBottom+sOffY;this.root.addChild(this.uiCont);
     const lbl=(t,x,y,col=0x888888)=>Object.assign(new PIXI.Text(t,new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:Math.round(11*fsc),fill:col,letterSpacing:3})),{x,y});
-    this.uiCont.addChild(lbl('SCORE',0,0));
-    // スコア文字色: 白
-    this.scoreTxt=Object.assign(new PIXI.Text('0000000',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(19*fsc),fill:0xffffff,fontWeight:'700'})),{x:0,y:14*fsc});
-    this.uiCont.addChild(this.scoreTxt);
-    this.uiCont.addChild(lbl('LINES',0,48*fsc));
-    this.linesTxt=Object.assign(new PIXI.Text('0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(14*fsc),fill:0xffbe0b})),{x:0,y:62*fsc});this.uiCont.addChild(this.linesTxt);
-    this.uiCont.addChild(lbl('LEVEL',0,90*fsc));
-    this.levelTxt=Object.assign(new PIXI.Text('1',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(14*fsc),fill:0xffbe0b})),{x:0,y:104*fsc});this.uiCont.addChild(this.levelTxt);
+    this.uiCont.addChild(lbl('LINES',0,0));
+    this.linesTxt=Object.assign(new PIXI.Text('0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(14*fsc),fill:0xffbe0b})),{x:0,y:14*fsc});this.uiCont.addChild(this.linesTxt);
+    this.uiCont.addChild(lbl('LEVEL',0,48*fsc));
+    this.levelTxt=Object.assign(new PIXI.Text('1',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(14*fsc),fill:0xffbe0b})),{x:0,y:62*fsc});this.uiCont.addChild(this.levelTxt);
     
     // PPS / APM / VS stats
-    this.uiCont.addChild(lbl('PPS',0,135*fsc));
-    this.ppsTxt=Object.assign(new PIXI.Text('0.00',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0x00f5ff})),{x:0,y:148*fsc});
+    this.uiCont.addChild(lbl('PPS',0,93*fsc));
+    this.ppsTxt=Object.assign(new PIXI.Text('0.00',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0x00f5ff})),{x:0,y:106*fsc});
     this.uiCont.addChild(this.ppsTxt);
     
-    this.uiCont.addChild(lbl('APM',0,175*fsc));
-    this.apmTxt=Object.assign(new PIXI.Text('0.0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0xff8500})),{x:0,y:188*fsc});
+    this.uiCont.addChild(lbl('APM',0,133*fsc));
+    this.apmTxt=Object.assign(new PIXI.Text('0.0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0xff8500})),{x:0,y:146*fsc});
     this.uiCont.addChild(this.apmTxt);
 
-    this.uiCont.addChild(lbl('VS',0,215*fsc));
-    this.vsTxt=Object.assign(new PIXI.Text('0.0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0xcc44ff})),{x:0,y:228*fsc});
+    this.uiCont.addChild(lbl('VS',0,173*fsc));
+    this.vsTxt=Object.assign(new PIXI.Text('0.0',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(13*fsc),fill:0xcc44ff})),{x:0,y:186*fsc});
     this.uiCont.addChild(this.vsTxt);
 
-    // NEXT
-    this.nextCont=new PIXI.Container();this.nextCont.x=px;this.nextCont.y=py+265*fsc;this.root.addChild(this.nextCont);
+    // NEXT (1.5倍スケール)
+    this.nextCont=new PIXI.Container();this.nextCont.x=px;this.nextCont.y=py;this.nextCont.scale.set(1.5);this.root.addChild(this.nextCont);
     this.nextCont.addChild(lbl('NEXT',0,0));
     this.nextGfx=[];for(let i=0;i<5;i++){const g=new PIXI.Graphics();g.y=18+i*50;this.nextCont.addChild(g);this.nextGfx.push(g);}
-    // HOLD
-    this.holdCont=new PIXI.Container();this.holdCont.x=this.mainBX-90;this.holdCont.y=this.mainBY+sOffY;this.root.addChild(this.holdCont);    this.holdCont.addChild(lbl('HOLD',0,0));
+    // HOLD (1.5倍スケール)
+    this.holdCont=new PIXI.Container();this.holdCont.x=this.mainBX-90;this.holdCont.y=this.mainBY+sOffY;this.holdCont.scale.set(1.5);this.root.addChild(this.holdCont);    this.holdCont.addChild(lbl('HOLD',0,0));
     this.holdGfx=new PIXI.Graphics();this.holdGfx.y=18;this.holdCont.addChild(this.holdGfx);
     // B2Bバッジ (holdの下)
     this.b2bBadgeCont=new PIXI.Container();
@@ -8050,22 +9336,6 @@ class GameRenderer{
         }
       }
     }
-    // Hard Duo: 底部固定ゴミ描画
-    if(this.gs._hardDuoBottomGarbage && this.gs._hardDuoBottomGarbage.until > Date.now()){
-      const lines = this.gs._hardDuoBottomGarbage.lines || 2;
-      const col = 0x00ffff;
-      for(let l=0;l<lines;l++){
-        const r = ROWS+HIDDEN-1-l;
-        const dy = (r-HIDDEN)*CELL;
-        for(let c=0;c<cols;c++){
-          const sz = CELL-1;
-          g.beginFill(col,0.8);g.drawRect(c*CELL+1,dy+1,sz-1,sz-1);g.endFill();
-          g.beginFill(0xffffff,0.4);g.drawRect(c*CELL+1,dy+1,sz-1,3);g.drawRect(c*CELL+1,dy+1,3,sz-1);g.endFill();
-          g.beginFill(0x000000,0.5);g.drawRect(c*CELL+1,dy+sz-2,sz-1,2);g.drawRect(c*CELL+sz-2,dy+1,2,sz-1);g.endFill();
-        }
-      }
-    }
-
     // ── MOD: サイコロ ── 消去されたブロックの残像（ランダムな透明度、左から順に飛び散りながら消去）
     if(this.gs._diceEffectBlocks && this.gs._diceEffectBlocks.length > 0){
       const startTime = this.gs._diceFreezeStart;
@@ -8146,11 +9416,16 @@ class GameRenderer{
       this.boardBorder.lineStyle(2, 0x00f5ff, 0.8);
       this.boardBorder.drawRect(-2, 0, BOARD_W+4, BOARD_H+4);
     }
-    // Last Stand MOD: 次に来るゴミの穴位置を盤面の下に矢印で表示
+    // Last Stand MOD: 次に来るゴミの穴位置を盤面下に矢印で表示（二つ先まで）
     {
-      const lsArr=(this.gs.garbageQueue||[]).filter(q=>q.laststandConsecutive);
-      if(lsArr.length){
-        const sorted=[...lsArr].sort((a,b)=>a.readyAt-b.readyAt);
+      const ls=this.gs;
+      const lsArr=(ls.garbageQueue||[]).filter(q=>q.laststandConsecutive);
+      const marks=[];
+      // まだ蓄積中（キュー未投入）のゴミの穴位置
+      if(ls._lsAccLines>0&&ls._lsHoleCol!==undefined&&ls._lsHoleCol!==null) marks.push({holeCol:ls._lsHoleCol});
+      const sorted=[...lsArr].sort((a,b)=>a.readyAt-b.readyAt);
+      for(const s of sorted) marks.push({holeCol:s.holeCol});
+      if(marks.length){
         const gc=getGameCols();
         const by=ROWS*CELL;
         const drawArrow=(nxt,alpha)=>{
@@ -8162,10 +9437,10 @@ class GameRenderer{
           g.moveTo(ax-7,by+17);g.lineTo(ax,by+2);g.lineTo(ax+7,by+17);
           g.lineStyle(0);
         };
-        // 次に来るゴミ（二つ目）を半透明の矢印で表示
-        if(sorted[1]) drawArrow(sorted[1],0.2);
+        // 二つ先のゴミを半透明の矢印で表示
+        if(marks[1]) drawArrow(marks[1],0.2);
         // 一番近いゴミを通常の矢印で表示
-        drawArrow(sorted[0],0.55+0.45*Math.abs(Math.sin(now*0.006)));
+        drawArrow(marks[0],0.55+0.45*Math.abs(Math.sin(now*0.006)));
       }
     }
     // Last Stand MOD: キューに投入される3秒前から、溜まっているライン数を盤面の上に表示
@@ -8303,7 +9578,7 @@ class GameRenderer{
       const dr=gs.current.y+r-HIDDEN;
       if(dr>maxDr)maxDr=dr;
     }
-    const yOff=maxDr<0?-maxDr*CELL:0;
+    const yOff=Math.max(0,-maxDr-2)*CELL;
     for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
       if(!shape[r][c])continue;const dr=gs.current.y+r-HIDDEN;
       this.drawCell(g,(gs.current.x+c)*CELL,dr*CELL+yOff,CELL,gs.current.type,dr<0?0.75:1,lockFlash);
@@ -8496,7 +9771,7 @@ class GameRenderer{
               if(!gShape[r][c])continue;
               const dr=gy+r-HIDDEN;
               const dy=(dr+showAbove)*cell;
-              if(dy<-(cell*2)||dy>=oBH)continue;
+              if(dy<-(cell*4)||dy>=oBH)continue;
               const cx=(cp.x+c)*cell,cy=dy,s=cell-1;
               g.lineStyle(0);
               g.beginFill(ghostColor,0.22);
@@ -8522,8 +9797,8 @@ class GameRenderer{
             if(!shape[r][c])continue;
             const dr=cp.y+r-HIDDEN;
             const dy=(dr+showAbove)*cell;
-            if(dy<-(cell*2)||dy>=oBH)continue;
-            this.drawCell(g,(cp.x+c)*cell,dy,cell,cp.type,dr<0?0.5:1);
+            if(dy<-(cell*4)||dy>=oBH)continue;
+            this.drawCell(g,(Math.round(cp.x)+c)*cell,dy,cell,cp.type,dr<0?0.5:1);
           }
         }
       }
@@ -8776,28 +10051,43 @@ class GameRenderer{
     this._prevReadyCount=readyCount;
   }
 
-  // 相手・BotのゴミゲージをボードLeftに描画
+  // 相手・BotのゴミゲージをボードLeftに描画（自分と同じ投入/相殺エフェクト付き）
   drawOpponentGarbageMeter(pid){
     const d=this.opBoardData[pid];
     if(!d||!d.gMeterGfx)return;
     const g=d.gMeterGfx;g.clear();
-    const lines=d.garbageLines||0;
     const bh=d.boardH;
-    if(lines<=0){
-      // ゴミが0でもバッチコンボゲージは描画する
-    } else {
-      // 背景
+    const now=performance.now();
+    const queue=Array.isArray(d.garbageQueue)?d.garbageQueue:[];
+    const lines=queue.length?queue.reduce((s,x)=>s+(x.lines||0),0):(d.garbageLines||0);
+    this._drawOpponentCancelFx(d,now);
+    if(!queue.length&&lines>0){
+      qpMatchGarbageTracks(d,[]);
       g.beginFill(0x111122,0.5);g.drawRect(0,0,6,bh);g.endFill();
-      // ゲージ高さ (最大20行分でbh全体)
       const h=Math.min(lines/20,1)*bh;
       const y=bh-h;
-      // 固定色（グラデーションなし）
-      const col=0xff006e;
-      g.beginFill(col,0.85);g.drawRect(0,y,6,h);g.endFill();
-      // 点滅枠
-      const pulse=0.4+0.6*Math.abs(Math.sin(performance.now()*0.006));
-      g.lineStyle(1,col,pulse);g.drawRect(0,y,6,h);g.lineStyle(0);
+      g.beginFill(0xff006e,0.85);g.drawRect(0,y,6,h);g.endFill();
+      const pulse=0.4+0.6*Math.abs(Math.sin(now*0.006));
+      g.lineStyle(1,0xff006e,pulse);g.drawRect(0,y,6,h);g.lineStyle(0);
+    } else if(queue.length){
+      const tracks=qpMatchGarbageTracks(d,queue);
+      let currentY=bh,drawn=0;
+      for(let i=0;i<queue.length;i++){
+        const item=queue[i],n=item.lines||0;if(n<=0)continue;
+        const h=n*(d.cell||CELL);
+        const t=Math.min(1,(now-tracks[i].start)/320);
+        const ease=1-Math.pow(1-t,3);
+        const y=currentY-h-(1-ease)*h;
+        const left=item.readyAt?item.readyAt-now:Infinity;
+        let col=0xcccccc;
+        if(left<=200)col=0xff006e;else if(left<=600)col=0xffbe0b;
+        g.beginFill(col,0.85*ease);g.drawRect(0,y,6,h);g.endFill();
+        g.lineStyle(1,0xffffff,0.3*ease);g.drawRect(0,y,6,h);g.lineStyle(0);
+        currentY-=h;drawn+=n;
+        if(drawn>=20)break;
+      }
     }
+    if(d.gMeterTxt)d.gMeterTxt.text=lines>0?String(lines):'';
     // バッチコンボゲージ
     if(d.batchGfx && batchComboMode){
       const bg=d.batchGfx;bg.clear();
@@ -8807,7 +10097,7 @@ class GameRenderer{
         const h2=Math.min(buf/20,1)*bh2;
         const y2=bh2-h2;
         bg.beginFill(0x001133,0.5);bg.drawRect(0,0,6,bh2);bg.endFill();
-        const bpulse=0.5+0.5*Math.abs(Math.sin(performance.now()*0.008));
+        const bpulse=0.5+0.5*Math.abs(Math.sin(now*0.008));
         bg.beginFill(0x00f5ff,0.85);bg.drawRect(0,y2,6,h2);bg.endFill();
         bg.lineStyle(1,0x00f5ff,bpulse);bg.drawRect(0,y2,6,h2);bg.lineStyle(0);
         if(d.batchTxt){d.batchTxt.text='BATCH '+buf;d.batchTxt.visible=true;}
@@ -8817,12 +10107,62 @@ class GameRenderer{
     }
   }
 
+  onOpponentGarbageCancelled(pid,lines){
+    const d=this.opBoardData&&this.opBoardData[pid];
+    if(!d||!(lines>0))return;
+    if(!d._qpCancelFx)d._qpCancelFx=[];
+    d._qpCancelFx.push({lines,start:performance.now()});
+  }
+
+  _drawOpponentCancelFx(d,now){
+    const gfx=d&&d.gMeterGfx;
+    if(!gfx||!d._qpCancelFx||!d._qpCancelFx.length)return;
+    for(let i=d._qpCancelFx.length-1;i>=0;i--){
+      const fx=d._qpCancelFx[i];
+      const p=(now-fx.start)/200;
+      if(p>=1){d._qpCancelFx.splice(i,1);continue;}
+      const grow=1+0.22*p;
+      const w=6*grow;
+      const h=Math.min(fx.lines*(d.cell||CELL)*grow,d.boardH*1.25);
+      const x=-(w-6)/2;
+      const y=d.boardH-h;
+      const a=1-p;
+      gfx.beginFill(0xffffff,0.85*a);gfx.drawRect(x,y,w,h);gfx.endFill();
+      gfx.lineStyle(1,0xff006e,0.8*a);gfx.drawRect(x,y,w,h);gfx.lineStyle(0);
+    }
+  }
+
+  onGarbageCancelled(lines){
+    if(!(lines>0))return;
+    if(!this._qpCancelFx)this._qpCancelFx=[];
+    this._qpCancelFx.push({lines,start:performance.now()});
+  }
+
+  _drawCancelFx(now){
+    const gfx=this.gMeterGfx;
+    if(!gfx||!this._qpCancelFx||!this._qpCancelFx.length)return;
+    for(let i=this._qpCancelFx.length-1;i>=0;i--){
+      const fx=this._qpCancelFx[i];
+      const p=(now-fx.start)/200;
+      if(p>=1){this._qpCancelFx.splice(i,1);continue;}
+      const grow=1+0.22*p;
+      const w=6*grow;
+      const h=Math.min(fx.lines*CELL*grow,BOARD_H*1.25);
+      const x=-(w-6)/2;
+      const y=BOARD_H-h;
+      const a=1-p;
+      gfx.beginFill(0xffffff,0.85*a);gfx.drawRect(x,y,w,h);gfx.endFill();
+      gfx.lineStyle(1,0xff006e,0.8*a);gfx.drawRect(x,y,w,h);gfx.lineStyle(0);
+    }
+  }
+
   drawGarbageMeter(){
     if(!this.gMeterGfx)return;
     this.gMeterGfx.clear();
     const queue = this.gs.garbageQueue || [];
     
     const now = performance.now();
+    this._drawCancelFx(now);
     let totalLines = 0;
     const MAX_VISIBLE = 20;
     for(const g of queue) totalLines += g.lines;
@@ -8832,28 +10172,27 @@ class GameRenderer{
       return;
     }
     
-    // 下から積み上げるように描画
+    if(!this._qpGarbageAnims)this._qpGarbageAnims=new WeakMap();
     let currentY = BOARD_H;
     let drawnLines = 0;
     for (const g of queue) {
       const lines = g.lines;
       const h = lines * CELL;
-      
-      // 色の決定
-      let col = 0xcccccc; // default: gray
+      let start=this._qpGarbageAnims.get(g);
+      if(start===undefined){start=now;this._qpGarbageAnims.set(g,now);}
+      const t=Math.min(1,(now-start)/320);
+      const ease=1-Math.pow(1-t,3);
+      const y=currentY-h-(1-ease)*h;
+      let col = 0xcccccc;
       const timeLeft = g.readyAt - now;
-      if (timeLeft <= 200) col = 0xff006e; // red
-      else if (timeLeft <= 600) col = 0xffbe0b; // yellow
-      
-      this.gMeterGfx.beginFill(col, 0.85);
-      this.gMeterGfx.drawRect(0, currentY - h, 6, h);
+      if (timeLeft <= 200) col = 0xff006e;
+      else if (timeLeft <= 600) col = 0xffbe0b;
+      this.gMeterGfx.beginFill(col, 0.85*ease);
+      this.gMeterGfx.drawRect(0, y, 6, h);
       this.gMeterGfx.endFill();
-      
-      // 枠線
-      this.gMeterGfx.lineStyle(1, 0xffffff, 0.3);
-      this.gMeterGfx.drawRect(0, currentY - h, 6, h);
+      this.gMeterGfx.lineStyle(1, 0xffffff, 0.3*ease);
+      this.gMeterGfx.drawRect(0, y, 6, h);
       this.gMeterGfx.lineStyle(0);
-      
       currentY -= h;
       drawnLines += lines;
       if (drawnLines >= MAX_VISIBLE) break;
@@ -8896,7 +10235,7 @@ class GameRenderer{
   }
 
   updateScoreUI(){
-    this.scoreTxt.text=this.gs.score.toString().padStart(7,'0');
+    if(this.scoreTxt)this.scoreTxt.text=this.gs.score.toString().padStart(7,'0');
     this.linesTxt.text=this.gs.lines.toString();
     this.levelTxt.text=this.gs.level.toString();
     if(this.ppsTxt) this.ppsTxt.text = this.gs.pps.toFixed(2);
@@ -8917,7 +10256,7 @@ class GameRenderer{
     }
     this.b2bBadgeCont.visible=true;
     this.b2bBadgeCont.alpha=1;
-    const col=cnt>=8?0x0088ff:cnt>=5?0x00ccff:cnt>=3?0x00ff88:0xffbe0b;
+    const col=this._b2bBarColor(cnt);
     this.b2bBadgeNum.style.fill=col;
     this.b2bBadgeNum.text='x'+cnt;
     // B2Bが高いほどバッジも大きく、10・20…と10の倍数ごとに1.2倍。サイズ（スケール）は20で頭打ち
@@ -8926,7 +10265,7 @@ class GameRenderer{
     this.b2bBadgeCont.scale.set(badgeScale);
     this._b2bBadgeColor=col;
     this._drawB2bBadgeBg(col,0);
-    this.b2bBadgeLbl.style.fill=cnt>=8?0x88ccff:cnt>=5?0x88eeff:cnt>=3?0x88ffcc:0xffdd88;
+    this.b2bBadgeLbl.style.fill=col;
   }
 
   // 前回消去ライン数 (AllSpin / Warlock MOD時のみ)。count<0 は「まだ消していない」= '-'
@@ -9102,28 +10441,12 @@ class GameRenderer{
     if(d._b2bGlitchSpr)d._b2bGlitchSpr.alpha=Math.min(0.7,0.15+b2bCount*0.06);
   }
 
-  // B2B途切れ白稲妻
-  _breakB2bLightning(){
+  // B2B放出（途切れ）: 白い棒＋白い粒クラスタ（b2b5未満は出ない）
+  _breakB2bLightning(b2bCount){
     if(settings.quality==='low'||settings.quality==='minimum')return;
-    const bx=this.mainBX,by=this.mainBY;
-    const bw=BOARD_W*(this._uiScale||1),bh=BOARD_H*(this._uiScale||1);
-    const numBolts=8;
-    for(let i=0;i<numBolts;i++){
-      const side=Math.floor(Math.random()*4);
-      let sx,sy,angle;
-      if(side===0){sx=bx+Math.random()*bw;sy=by;angle=-Math.PI/2+(Math.random()-0.5)*1.2;}
-      else if(side===1){sx=bx+Math.random()*bw;sy=by+bh;angle=Math.PI/2+(Math.random()-0.5)*1.2;}
-      else if(side===2){sx=bx;sy=by+Math.random()*bh;angle=Math.PI+(Math.random()-0.5)*1.2;}
-      else{sx=bx+bw;sy=by+Math.random()*bh;angle=(Math.random()-0.5)*1.2;}
-      this._spawnLightningBolt(sx,sy,angle,0xffffff,1.5,3);
-    }
-    // 枠を一瞬白く光らせる
-    if(this.lightningGfx){
-      this._lightningTimer=25;
-      this._b2bIntensity=1.2;
-      this._lightningBreakFlash=true;
-      setTimeout(()=>{this._lightningBreakFlash=false;},300);
-    }
+    if(!b2bCount||b2bCount<5)return;
+    for(let i=0;i<160;i++)this._spawnB2bBar(0xffffff,true);
+    for(let i=0;i<40;i++)this._spawnB2bBlob(0xffffff,true);
   }
 
   // B2B切れ「脱力」エフェクト
@@ -9659,6 +10982,8 @@ class GameRenderer{
 
   onLineClear(cleared,count,spinType,isB2B,combo,ren,allClear,attack,currentB2bCount,cancelledByGarbage){
     this.flashGfx.clear();this._flashAlpha=1;
+    // 消したラインのブロック一つ一つが薄い白の正方形になって落下する
+    if(settings.particles!=='off'&&Array.isArray(cleared)&&cleared.length)this._spawnClearDebris(cleared);
     // 相殺ゴミに使われたラインは薄い青で表示
     if(cancelledByGarbage>0&&cleared.length>0){
       // キャンセル量を自盤面上に数字表示（showOpponentAttackNumberと同じスタイル）
@@ -9831,7 +11156,7 @@ class GameRenderer{
     } else {
       if(this._b2bCount>=1) {
         _b2bBreakCount=this._b2bCount;
-        this._breakB2bLightning(); // B2B途切れ白稲妻
+        this._breakB2bLightning(this._b2bCount); // B2B途切れ（白）
         this._triggerDatsuroku(this._b2bCount); // B2B切れ「脱力」エフェクト
         this._popB2bBadge(); // バッジが少し大きくなり→小さくなり→消える
       }
@@ -10275,36 +11600,297 @@ class GameRenderer{
   }
 
   // B2B 雷エフェクト: 枠の周囲をジグザグの雷が走る + 稲妻ボルトを発射
+  // ── ブロック設置: 四芒星の白マークが3〜4個フェードアウト ──
+  _star4Texture(){
+    if(this._star4Tex)return this._star4Tex;
+    const S=64;
+    const cv=document.createElement('canvas');cv.width=S;cv.height=S;
+    const ctx=cv.getContext('2d');
+    const cx=S/2,cy=S/2,R=S*0.46,r=S*0.13;
+    const mk=(rad,alpha)=>{
+      ctx.beginPath();
+      for(let i=0;i<8;i++){
+        const ang=-Math.PI/2+i*Math.PI/4;
+        const rr=i%2===0?rad:r;
+        const px=cx+Math.cos(ang)*rr,py=cy+Math.sin(ang)*rr;
+        if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+      }
+      ctx.closePath();
+      ctx.fillStyle='rgba(255,255,255,'+alpha+')';
+      ctx.fill();
+    };
+    mk(R,0.35); // 外側の薄いグロー
+    mk(R*0.72,0.9); // 明るいコア
+    try{ this._star4Tex=PIXI.Texture.from(cv); }catch(e){ this._star4Tex=PIXI.Texture.WHITE; }
+    return this._star4Tex;
+  }
+  onLockStar(cells){
+    if(settings.particles==='off')return;
+    if(!Array.isArray(cells)||!cells.length)return;
+    if(!this._lockStarGfx){
+      this._lockStarGfx=new PIXI.Graphics();
+      this.root.addChild(this._lockStarGfx);
+      this._lockStars=[];
+    }
+    const sc=this._uiScale||1;
+    const cell=CELL*sc;
+    const n=4;
+    for(let i=0;i<n;i++){
+      const c=cells[Math.floor(Math.random()*cells.length)];
+      const ang=Math.random()*Math.PI*2; // 全方向に散らばる
+      const spd=0.04+Math.random()*0.08;
+      this._lockStars.push({
+        x:this.mainBX+c.x*cell+cell/2+(Math.random()*2-1)*cell*0.25,
+        y:this.mainBY+(c.y-HIDDEN)*cell+cell/2,
+        size:cell*(0.45+Math.random()*0.35),
+        rot:(Math.random()*2-1)*0.3,
+        life:1, decay:1/(300+Math.random()*150), // 早めに消える
+        vx:Math.cos(ang)*spd, vy:Math.sin(ang)*spd
+      });
+    }
+  }
+  _updateLockStars(dt){
+    if(!this._lockStars||!this._lockStars.length)return;
+    const g=this._lockStarGfx;g.clear();
+    for(let i=this._lockStars.length-1;i>=0;i--){
+      const p=this._lockStars[i];
+      p.life-=p.decay*dt;
+      if(p.life<=0){this._lockStars.splice(i,1);continue;}
+      p.y+=p.vy*dt;
+      const a=p.life*0.45; // 薄め
+      // 四芒星ポリゴン（外R・内0.35R・8頂点）
+      const R=p.size/2, r2=R*0.35;
+      const pts=[];
+      for(let k=0;k<8;k++){
+        const ang=-Math.PI/2+k*Math.PI/4+p.rot;
+        const rr=k%2===0?R:r2;
+        pts.push(p.x+Math.cos(ang)*rr, p.y+Math.sin(ang)*rr);
+      }
+      g.beginFill(0xffffff,a);
+      g.drawPolygon(pts);
+      g.endFill();
+    }
+  }
+
+  // ── ライン消去デブリ: 消したブロックが薄い白の正方形になって落下（少し傾く）。QPではm加速度の影響を受ける ──
+  _spawnClearDebris(cleared){
+    if(!this._debrisLogged){ this._debrisLogged=true; console.log('[DEBRIS] spawn, rows=',cleared&&cleared.length); }
+    if(!this._debrisCont){
+      this._debrisCont=new PIXI.Container();
+      this.root.addChild(this._debrisCont);
+      this._debrisParticles=[];
+      this._debrisGfx=new PIXI.Graphics();
+      this._debrisCont.addChild(this._debrisGfx);
+    }
+    const sc=this._uiScale||1;
+    const cell=CELL*sc;
+    const cols=getGameCols();
+    for(const ry of cleared){
+      const py=this.mainBY+(ry-HIDDEN)*cell; // 盤面描画と同じ(r-HIDDEN)マッピング
+      for(let cx=0;cx<cols;cx++){
+        if(this._debrisParticles.length>140)break;
+        this._debrisParticles.push({
+          x:this.mainBX+cx*cell+cell/2+(Math.random()*2-1)*cell*0.2,
+          y:py+cell/2,
+          vx:(Math.random()*2-1)*0.06,
+          vy:-0.02-Math.random()*0.08,
+          size:cell, // ミノと同じサイズ
+          rot:(Math.random()*2-1)*(5*Math.PI/180), // 回転は±5°まで
+          rotV:0,
+          life:1,
+          decay:1/(800+Math.random()*400),
+          a:0.15+Math.random()*0.13 // 薄め
+        });
+      }
+    }
+  }
+  _updateClearDebris(dt){
+    if(!this._debrisParticles||!this._debrisParticles.length)return;
+    const g=this._debrisGfx;g.clear();
+    const qp=typeof quickPlayMode!=='undefined'&&quickPlayMode;
+    const cs=qp?(Math.max(0,qpStarSpeed||0)):0;
+    const flow=qp?(10+cs*300)*(dt/1000):0; // QPではm加速度の影響で下へ流される
+    for(let i=this._debrisParticles.length-1;i>=0;i--){
+      const p=this._debrisParticles[i];
+      p.life-=p.decay*dt;
+      if(p.life<=0){this._debrisParticles.splice(i,1);continue;}
+      p.vy+=0.0011*dt; // 重力
+      p.x+=p.vx*dt;
+      p.y+=p.vy*dt+flow;
+      p.rot+=p.rotV*dt;
+      const a=p.a*p.life;
+      if(a<=0.01)continue;
+      const h=p.size/2, ct=Math.cos(p.rot), st=Math.sin(p.rot);
+      const c1x=h*ct-h*st, c1y=h*st+h*ct;
+      const c2x=-h*ct-h*st, c2y=-h*st+h*ct;
+      const c3x=-h*ct+h*st, c3y=-h*st-h*ct;
+      const c4x=h*ct+h*st, c4y=h*st-h*ct;
+      g.beginFill(0xffffff,a);
+      g.drawPolygon([p.x+c1x,p.y+c1y,p.x+c2x,p.y+c2y,p.x+c3x,p.y+c3y,p.x+c4x,p.y+c4y]);
+      g.endFill();
+    }
+  }
+
+  // B2B: 枠の稲妻の代わりに「90度に2〜3回折れた光る棒」を盤面より上に放出
+  // 1-6b2b=黄緑 / 7-20b2b=黄 / 21-?=赤。放出（途切れ）時は白
+  _b2bBarColor(b2bCount){
+    if(b2bCount>=100){
+      // 100→200: 水色→金色
+      const t=Math.min(1,(b2bCount-100)/100);
+      const r=Math.round(80+175*t), g=Math.round(230-15*t), b=Math.round(255-255*t);
+      return (r<<16)|(g<<8)|b;
+    }
+    if(b2bCount>=21){
+      // 21→100: 赤→水色
+      const t=Math.min(1,(b2bCount-21)/79);
+      const r=Math.round(255-175*t), g=Math.round(60+170*t), b=Math.round(60+195*t);
+      return (r<<16)|(g<<8)|b;
+    }
+    return b2bCount>=7?0xffd700:0x9dff2e;
+  }
+  _spawnB2bBar(color,white){
+    if(!this._b2bBarCont){
+      this._b2bBarCont=new PIXI.Container();
+      this.root.addChild(this._b2bBarCont);
+      this._b2bBars=[];
+    }
+    const sc=this._uiScale||1;
+    const bw=BOARD_W*sc,bh=BOARD_H*sc;
+    const bx=this.mainBX,by=this.mainBY;
+    // 左右の枠上に配置
+    const side=Math.floor(Math.random()*2);
+    let sx,sy;
+    if(side===0){sx=bx;sy=by+Math.random()*bh;}
+    else{sx=bx+bw;sy=by+Math.random()*bh;}
+    const segLen=(7+Math.random()*11)*sc; // 大きさは半分
+    const bends=2+Math.floor(Math.random()*2); // 90度に2〜3回折れる
+    let x=sx,y=sy;
+    let dir=Math.floor(Math.random()*4);
+    const pts=[[x,y]];
+    for(let i=0;i<=bends;i++){
+      if(dir===0)x+=segLen;else if(dir===1)y+=segLen;else if(dir===2)x-=segLen;else y-=segLen;
+      pts.push([x,y]);
+      dir=(dir+(Math.random()<0.5?1:3))%4;
+    }
+    // プール再利用（20倍の量でもGCが溜まらないように）
+    let g=white?null:(this._b2bBarPool&&this._b2bBarPool.pop());
+    if(!g){ g=new PIXI.Graphics(); g.blendMode=PIXI.BLEND_MODES.ADD; }
+    g.visible=true;g.clear();
+    // 光る色合い: 外側グロー→中間→明るいコアの3重ストローク
+    const col=white?0xffffff:color;
+    const core=white?0xffffff:this._lighten(col,0.55);
+    g.lineStyle(5,col,0.16);
+    g.moveTo(pts[0][0],pts[0][1]);
+    for(const [px,py] of pts.slice(1))g.lineTo(px,py);
+    g.lineStyle(2.4,col,0.5);
+    g.moveTo(pts[0][0],pts[0][1]);
+    for(const [px,py] of pts.slice(1))g.lineTo(px,py);
+    g.lineStyle(1.1,core,0.95);
+    g.moveTo(pts[0][0],pts[0][1]);
+    for(const [px,py] of pts.slice(1))g.lineTo(px,py);
+    this._b2bBarCont.addChild(g);
+    // m加速度が出た瞬間の下がる速度を決める（大きいほど即座に下がる）
+    const cs=Math.max(0,qpStarSpeed||0);
+    let vx0,vy0;
+    if(white){
+      // 放出: 盤面中心から外へ飛び散る
+      const dx=sx-(bx+bw/2), dy=sy-(by+bh/2);
+      const dd=Math.sqrt(dx*dx+dy*dy)||1;
+      const burst=0.18+Math.random()*0.22;
+      vx0=(dx/dd)*burst+(Math.random()*2-1)*0.05;
+      vy0=(dy/dd)*burst+(Math.random()*2-1)*0.05;
+    }else{
+      vx0=(Math.random()*2-1)*0.02;
+      vy0=cs*0.48+(Math.random()*2-1)*0.015; // 加速度の影響4倍
+    }
+    this._b2bBars.push({g,life:1,decay:1/700,ph:Math.random()*Math.PI*2,
+      vx:vx0,vy:vy0,grav:false});
+  }
+  _lighten(col,t){
+    const r=(col>>16)&255,g1=(col>>8)&255,b=col&255;
+    const r2=Math.round(r+(255-r)*t), g2=Math.round(g1+(255-g1)*t), b2=Math.round(b+(255-b)*t);
+    return (r2<<16)|(g2<<8)|b2;
+  }
+  _updateB2bBars(dt){
+    if(!this._b2bBars||!this._b2bBars.length)return;
+    for(let i=this._b2bBars.length-1;i>=0;i--){
+      const b=this._b2bBars[i];
+      b.life-=b.decay*dt;
+      if(b.life<=0){
+        b.g.visible=false;
+        if(!this._b2bBarPool)this._b2bBarPool=[];
+        this._b2bBarPool.push(b.g);
+        this._b2bBars.splice(i,1); continue;
+      }
+      b.ph+=dt*0.02;
+      b.g.x+=b.vx*dt;
+      b.g.y+=b.vy*dt;
+      b.g.alpha=(0.45+0.55*Math.abs(Math.sin(b.ph*6)))*b.life;
+    }
+  }
   _triggerLightning(b2bCount){
     if(settings.quality==='low'||settings.quality==='minimum')return;
-    if(b2bCount<1)return; // B2B1以上から発動（以前は3から）
-    this._lightningTimer=Math.min(120,30+b2bCount*12);
-    this._b2bIntensity=Math.min(1.2,0.3+b2bCount*0.12);
-    // 稲妻ボルトを枠の各辺からスポーン
-    const sc2=this._uiScale||1;
-    const bx=this.mainBX,by=this.mainBY;
-    const bw=BOARD_W*sc2,bh=BOARD_H*sc2;
-    const color=b2bCount>=8?0x0088ff:b2bCount>=5?0x00ccff:b2bCount>=3?0x00ff88:0xffbe0b;
-    const intensity=Math.min(1.8,0.5+b2bCount*0.15);
-    const numBolts=b2bCount>=8?8:b2bCount>=5?6:b2bCount>=3?4:2;
-    const branches=b2bCount>=8?4:b2bCount>=5?3:2;
-    for(let i=0;i<numBolts;i++){
-      const side=Math.floor(Math.random()*4);
-      let sx,sy,angle;
-      if(side===0){sx=bx+Math.random()*bw;sy=by;angle=-Math.PI/2+(Math.random()-0.5)*0.8;}
-      else if(side===1){sx=bx+Math.random()*bw;sy=by+bh;angle=Math.PI/2+(Math.random()-0.5)*0.8;}
-      else if(side===2){sx=bx;sy=by+Math.random()*bh;angle=Math.PI+(Math.random()-0.5)*0.8;}
-      else{sx=bx+bw;sy=by+Math.random()*bh;angle=0+(Math.random()-0.5)*0.8;}
-      this._spawnLightningBolt(sx,sy,angle,color,intensity,branches);
+    if(b2bCount<5)return; // B2B5以上から発動
+    const color=this._b2bBarColor(b2bCount);
+    const num=b2bCount>=21?106:b2bCount>=7?80:54; // 3分の2
+    for(let i=0;i<num;i++)this._spawnB2bBar(color);
+    // 棒に加えて粒子を集めたテクスチャ（湯気参考）も放出
+    const nb=b2bCount>=21?40:b2bCount>=7?30:20;
+    for(let i=0;i<nb;i++)this._spawnB2bBlob(color,false);
+  }
+  // B2B演出用の粒クラスタ（湯気テクスチャを色付けしたもの）
+  _spawnB2bBlob(color,white){
+    if(!this._b2bBarCont){
+      this._b2bBarCont=new PIXI.Container();
+      this.root.addChild(this._b2bBarCont);
+      this._b2bBars=[];
     }
-    // B2B5以上: 追加で対角線ボルト
-    if(b2bCount>=5){
-      const corners=[[bx,by,Math.PI*1.25],[bx+bw,by,Math.PI*1.75],[bx,by+bh,Math.PI*0.75],[bx+bw,by+bh,Math.PI*0.25]];
-      const n=b2bCount>=8?4:2;
-      for(let i=0;i<n;i++){
-        const [cx,cy,ca]=corners[i%4];
-        this._spawnLightningBolt(cx,cy,ca+(Math.random()-0.5)*0.5,color,intensity*0.8,branches-1);
+    const sc=this._uiScale||1;
+    const bw=BOARD_W*sc,bh=BOARD_H*sc;
+    const bx=this.mainBX,by=this.mainBY;
+    const side=Math.floor(Math.random()*2);
+    let sx,sy;
+    if(side===0){sx=bx;sy=by+Math.random()*bh;}
+    else{sx=bx+bw;sy=by+Math.random()*bh;}
+    let sp;
+    if(!this._b2bBlobPool)this._b2bBlobPool=[];
+    sp=this._b2bBlobPool.pop();
+    if(!sp){ sp=new PIXI.Sprite(this._qpSteamTex||qpSteamTextureMake()); sp.anchor.set(0.5); sp.blendMode=PIXI.BLEND_MODES.ADD; }
+    sp.visible=true;
+    sp.tint=white?0xffffff:color;
+    sp.x=sx;sp.y=sy;
+    sp.scale.set((14+Math.random()*22)/32);
+    this._b2bBarCont.addChild(sp);
+    const cs=Math.max(0,qpStarSpeed||0);
+    let vx0,vy0;
+    if(white){
+      const dx=sx-(bx+bw/2), dy=sy-(by+bh/2);
+      const dd=Math.sqrt(dx*dx+dy*dy)||1;
+      const burst=0.16+Math.random()*0.2;
+      vx0=(dx/dd)*burst+(Math.random()*2-1)*0.05;
+      vy0=(dy/dd)*burst+(Math.random()*2-1)*0.05+cs*0.48; // 解除エフェクトも加速度の影響を受ける
+    }else{
+      vx0=(Math.random()*2-1)*0.03;
+      vy0=cs*0.48+(Math.random()*2-1)*0.02;
+    }
+    if(!this._b2bBlobParticles)this._b2bBlobParticles=[];
+    this._b2bBlobParticles.push({sp,life:1,decay:1/650,ph:Math.random()*Math.PI*2,vx:vx0,vy:vy0,a:0.5+Math.random()*0.3});
+  }
+  _updateB2bBlobs(dt){
+    if(!this._b2bBlobParticles||!this._b2bBlobParticles.length)return;
+    for(let i=this._b2bBlobParticles.length-1;i>=0;i--){
+      const b=this._b2bBlobParticles[i];
+      b.life-=b.decay*dt;
+      if(b.life<=0){
+        b.sp.visible=false;
+        if(!this._b2bBlobPool)this._b2bBlobPool=[];
+        this._b2bBlobPool.push(b.sp);
+        this._b2bBlobParticles.splice(i,1); continue;
       }
+      b.ph+=dt*0.01;
+      b.sp.x+=b.vx*dt;
+      b.sp.y+=b.vy*dt;
+      b.sp.alpha=b.a*b.life*(0.7+0.3*Math.sin(b.ph*5));
     }
   }
 
@@ -10653,7 +12239,7 @@ class GameRenderer{
 
   // 自分のゲームオーバー: ミノ単位でバラバラに落下 + 枠も斜めに落下
   onGameOver(){
-    // duo: 死亡しても試合は続行。崩壊演出は出さず、相方の復活アシスト待ち表示にする
+    // duo: 死亡しても試合は続行。相方がミッションを達成すると復活する
     if(this._isDuo){ qpShowReviveWait(10); return; }
     SFX.gameover();
     // ── Phase 1: 横揺れ 300ms ──
@@ -11286,6 +12872,10 @@ class GameRenderer{
     }
     // B2B 雷エフェクト更新
     this._drawLightning(dt);
+    this._updateB2bBars(dt);
+    this._updateB2bBlobs(dt);
+    this._updateClearDebris(dt);
+    this._updateLockStars(dt);
 
     // 塊チャンク（_lightningBolts にまとめて格納）
     this._lightningBolts=this._lightningBolts.filter(p=>{
@@ -11574,7 +13164,7 @@ class GameRenderer{
     this._updateBadge(dt);
   }
 
-  // 相手がB2Bを4以上貯めたら自分の盤面の中心より少し上に薄く「-N」を表示。
+  // 相手がB2Bを6以上貯めたら自分の盤面の中心より少し上に薄く「-N」を表示。
   // B2Bが解除されたら少し大きくなって→小さくなって消える。
   _updateOpponentThreats(dt){
     if(!this.opBoardData||!this.effectsLayer)return;
@@ -11582,14 +13172,16 @@ class GameRenderer{
     const sc=this._uiScale||1;
     const bW=BOARD_W*sc,bH=BOARD_H*sc;
     const baseX=this.mainBX+bW/2,baseY=this.mainBY+bH*0.34;
-    const threatened=this.opponentPlayers.filter(p=>{
-      const d=this.opBoardData[p.id];
-      return d&&!d.dead&&(d.b2bCount||0)>=4;
-    });
+    const threatened=[];
+    for(const pid of Object.keys(this.opBoardData||{})){
+      if(pid===myId)continue;
+      const d=this.opBoardData[pid];
+      if(d&&!d.dead&&(d.b2bCount||0)>=6)threatened.push({id:pid,d});
+    }
     // 複数敵は横にずらして並べる
     const n=threatened.length;
     threatened.forEach((p,idx)=>{
-      const d=this.opBoardData[p.id];
+      const d=p.d;
       const b2b=d.b2bCount||0;
       const x=baseX+(idx-(n-1)/2)*70;
       const y=baseY+(idx%2)*22;
@@ -11623,33 +13215,33 @@ class GameRenderer{
         // 表示中: 軽く出現アニメーション後、薄く固定表示
         th.appear+=dt;
         const a=Math.min(th.appear/180,1);
-        th.cont.alpha=0.5*a;
+        th.cont.alpha=0.72*a;
         th.cont.scale.set(0.85+0.15*a);
         continue;
       }
       if(th.shown&&!th.pop){
         th.pop={t:0};
         th.appear=180;
-        th.cont.alpha=0.5;
+        th.cont.alpha=0.72;
       }
       if(th.pop){
         th.pop.t+=dt;
         const t=th.pop.t/480;
         if(t>=1){
           th.pop=null;th.shown=false;
-          th.cont.visible=false;th.cont.scale.set(1);th.cont.alpha=0.5;
+          th.cont.visible=false;th.cont.scale.set(1);th.cont.alpha=0.72;
         }else{
           // 少し大きくなり(→1.35)→小さくなり(→0)→フェードアウト
           const s=t<0.3?1+(t/0.3)*0.35:1.35-(t-0.3)/0.7*1.35;
           th.cont.scale.set(s);
-          th.cont.alpha=Math.max(0,0.5*(1-t));
+          th.cont.alpha=Math.max(0,0.72*(1-t));
         }
       }
     }
   }
 
-  // 自分がB2Bを4以上貯めたら、自分の画面の相手ミニ盤面パネル上にも同じ「-N」警告を表示
-  // 自分がB2Bを解除した瞬間だけ、相手ミニ盤面パネル上で「-N」が大きくなって消える表示
+  // 自分がB2Bを貯めている間、相手ミニ盤面パネル上に「-N」を常時表示
+  // B2B解除時は既存のポップ演出を重ねて一瞬大きくして消す
   _spawnMyB2BBreakMarkers(n){
     if(!this.opBoardData)return;
     if(!this._opB2bPops)this._opB2bPops=[];
@@ -11668,8 +13260,41 @@ class GameRenderer{
     }
   }
 
-  // 解除ポップのアニメーション進行（大きくなる→小さくなり→消える）
+  // B2B常時表示の更新＋解除ポップのアニメーション進行（大きくなる→小さくなり→消える）
   _updateMyB2BBreakPops(dt){
+    if(!this._myB2bMarkers)this._myB2bMarkers={};
+    const count=(this.gs&&this.gs.b2bCount)||this._b2bCount||0;
+    const active=count>=2;
+    for(const pid of Object.keys(this.opBoardData||{})){
+      const d=this.opBoardData[pid];
+      let m=this._myB2bMarkers[pid];
+      if(m&&m.d!==d){
+        try{m.cont.parent&&m.cont.parent.removeChild(m.cont);m.cont.destroy({children:true});}catch(e){}
+        m=null;delete this._myB2bMarkers[pid];
+      }
+      if(!active||!d||d.dead||!d.cont||d.cont._destroyed){
+        if(m)m.cont.visible=false;
+        continue;
+      }
+      if(!m){
+        const cont=new PIXI.Container();
+        const star=new PIXI.Graphics();
+        this._drawStarInto(star,0xff3333,Math.max(10,Math.round(11*(d.cell||7)/7)),2);
+        const txt=new PIXI.Text('-'+count,new PIXI.TextStyle({fontFamily:'Orbitron,sans-serif',fontSize:Math.max(9,Math.round(14*(d.cell||7)/7)),fill:0xff3333,fontWeight:'700',stroke:0x000000,strokeThickness:3}));
+        txt.anchor.set(0.5);
+        cont.addChild(star);cont.addChild(txt);
+        cont.x=d.boardW/2;cont.y=Math.round(d.boardH*0.4);
+        d.cont.addChild(cont);
+        m={d,cont,star,txt,appear:0};
+        this._myB2bMarkers[pid]=m;
+      }
+      m.txt.text='-'+count;
+      m.cont.visible=true;
+      m.appear=Math.min(180,m.appear+dt);
+      const a=m.appear/180;
+      m.cont.alpha=0.62*a;
+      m.cont.scale.set(0.85+0.15*a);
+    }
     if(!this._opB2bPops||this._opB2bPops.length===0)return;
     this._opB2bPops=this._opB2bPops.filter(p=>{
       p.t+=dt;
@@ -11709,7 +13334,7 @@ class GameRenderer{
         const center=(this.mainBY||0)+BOARD_H*sc/2;
         // 相手ごとに横位置(t)で縦スケールを少し変え、同じmでも重ならず固まらないようにする
         const laneT=(typeof _qpBotLane==='function')?_qpBotLane(p.id):0.5;
-        const perM=Math.max(0.01,this.H*0.045)*(0.82+0.36*laneT);
+        const perM=Math.max(0.01,this.H*0.015)*(0.82+0.36*laneT);
         const st=qpPlayerMap&&qpPlayerMap[p.id];
         const mm=st?st.m:0;
         const meS=qpPlayerMap&&qpPlayerMap[socket.id];
@@ -11725,7 +13350,7 @@ class GameRenderer{
         od.origY=od._qpYCur;
         // 遠近法: m差 + スピード由来の奥行きで小さく表示（遅いbotほど遠く）
         const dist=Math.abs(mm-meM);
-        const fs=Math.max(0.15,Math.min(1.12,1.12*Math.pow(0.9,Math.min(6,dist))*(1-0.5*depth)));
+        const fs=Math.max(0.25,Math.min(1.12,1.12*Math.pow(0.95,Math.min(16,dist))*(1-0.5*depth)));
         // サイズも滑らかに補間（m更新時のガクつきを吸収）
         if(od._qpScaleCur===undefined){od._qpScaleCur=fs;}
         else{od._qpScaleCur+=(fs-od._qpScaleCur)*(1-Math.exp(-dt/180));}
@@ -11737,7 +13362,8 @@ class GameRenderer{
       if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&!_isDuoComp){
         const _bwd=od.boardW||this._opBW||120,_bhd=od.boardH||140,_fsz=od.cont.scale.x||1;
         const _top=od.origY;
-        if(_top+_bhd*_fsz<0||_top>this.H||od.origX+_bwd*_fsz<0||od.origX>this.W){
+        const _marginY=this.H*0.25,_marginX=this.W*0.15;
+        if(_top+_bhd*_fsz< -_marginY||_top>this.H+_marginY||od.origX+_bwd*_fsz< -_marginX||od.origX>this.W+_marginX){
           _qpOnScreen=false;
           if(od.cont.visible)od.cont.visible=false;
         }else if(!od.cont.visible){
@@ -11769,7 +13395,8 @@ class GameRenderer{
     if(this.elapsedText){
       const gs=this.gs||gameState||puyoGameState;
       if(gs&&gs.startTime){
-        const sec=Math.floor((performance.now()-gs.startTime)/1000);
+        const base=(quickPlayMode&&_qpMatchStartMs&&!document.getElementById('replay-ctrl-panel'))?_qpMatchStartMs:gs.startTime;
+        const sec=Math.floor((performance.now()-base)/1000);
         const m=Math.floor(sec/60);const s=sec%60;
         const tstr=m+':'+(s<10?'0':'')+s;
         if(this._elapsedStr!==tstr){this._elapsedStr=tstr;this.elapsedText.text=tstr;}
@@ -12321,24 +13948,31 @@ class SpectatorRenderer{
         let totalLines = 0;
         let currentY = bh;
         const gutterPerLine = bh / ROWS;
-        for (const queueItem of d.garbageQueue) {
+        const tracks=qpMatchGarbageTracks(d,d.garbageQueue);
+        for (let i=0;i<d.garbageQueue.length;i++) {
+          const queueItem=d.garbageQueue[i];
           const lines = queueItem.lines;
           const h = lines * gutterPerLine;
+          const t=Math.min(1,(now-tracks[i].start)/320);
+          const ease=1-Math.pow(1-t,3);
+          const y=currentY-h-(1-ease)*h;
           let col = 0xcccccc;
           const timeLeft = queueItem.readyAt - now;
           if (timeLeft <= 200) col = 0xff006e;
           else if (timeLeft <= 600) col = 0xffbe0b;
-          d.gMeterGfx.beginFill(col, 0.85);
-          d.gMeterGfx.drawRect(0, currentY - h, 2, h);
+          d.gMeterGfx.beginFill(col, 0.85*ease);
+          d.gMeterGfx.drawRect(0, y, 2, h);
           d.gMeterGfx.endFill();
           currentY -= h;
           totalLines += lines;
           if (totalLines >= 20) break;
         }
+      }else{
+        qpMatchGarbageTracks(d,[]);
       }
     }
 
-    const HIDDEN_ROWS=3;
+    const HIDDEN_ROWS=HIDDEN;
     if(!d.board){g.beginFill(0x000010,0.3);g.drawRect(0,0,d.bw,bh);g.endFill();return;}
     
     // Danger Border
@@ -12409,6 +14043,30 @@ class SpectatorRenderer{
         const _ga=((v==='G'||v==='R')?garbAlpha(r):1);
         g.beginFill(color,_ga);g.drawRect(dx+1,dy+1,s-1,s-1);g.endFill();
         g.beginFill(0xffffff,0.3*_ga);g.drawRect(dx+1,dy+1,s-1,2);g.drawRect(dx+1,dy+1,2,s-1);g.endFill();
+      }
+    }
+    // Hard Duo: 相手の永久ゴミ（R/固定行）を最下段に描画
+    let _qpPermRows=d._qpPermanentRows||0;
+    if(!_qpPermRows&&d.board){
+      for(let r=ROWS+HIDDEN_ROWS-1;r>=0;r--){
+        if(!(d.board[r]&&d.board[r].length&&d.board[r].every(c=>c==='R')))break;
+        _qpPermRows++;
+      }
+    }
+    for(let l=0;l<_qpPermRows;l++){
+      const r=ROWS+HIDDEN_ROWS-1-l;
+      const dy=(r-HIDDEN_ROWS)*cell,t=(ROWS-1-r+HIDDEN_ROWS)/(ROWS-1||1);
+      const topC=0x4f9fff,botC=0x0a1a4a;
+      const rr=Math.floor(((topC>>16)&0xff)+(((botC>>16)&0xff)-((topC>>16)&0xff))*t);
+      const gg=Math.floor(((topC>>8)&0xff)+(((botC>>8)&0xff)-((topC>>8)&0xff))*t);
+      const bb=Math.floor((topC&0xff)+((botC&0xff)-(topC&0xff))*t);
+      const col=(rr<<16)|(gg<<8)|bb;
+      const s=cell-1;
+      for(let c=0;c<getGameCols();c++){
+        const dx=c*cell;
+        g.beginFill(col,0.9);g.drawRect(dx+1,dy+1,s-1,s-1);g.endFill();
+        g.beginFill(0xffffff,0.35);g.drawRect(dx+1,dy+1,s-1,3);g.drawRect(dx+1,dy+1,3,s-1);g.endFill();
+        g.beginFill(0x000000,0.4);g.drawRect(dx+1,dy+s-2,s-1,2);g.drawRect(dx+s-2,dy+1,2,s-1);g.endFill();
       }
     }
     // ゴースト（ハードドロップ予測位置）
@@ -12612,23 +14270,37 @@ class SpectatorRenderer{
   }
 }
 
-let das=null,dasDcd=null,arr=null,keyState={},dasActive=false;
+// DAS/ARR/DCD frame-accurate state
+let keyState = {};
+const dasState = { dir: 0, dasStart: 0, arrAccum: 0, initialMove: false, source: null }; // source: 'keyboard' | 'dpad' | null
 function setupInput(){
   document.addEventListener('keydown',handleKeyDown);
   document.addEventListener('keyup',handleKeyUp);
   document.addEventListener('visibilitychange',_onBlurReset);
   window.addEventListener('blur',_onBlurReset);
+  document.addEventListener('mousemove',_onMouseMove);
+  document.addEventListener('touchstart',_onTouchStart,{passive:true});
+  document.addEventListener('touchmove',_onTouchMove,{passive:true});
 }
 function removeInput(){
   document.removeEventListener('keydown',handleKeyDown);
   document.removeEventListener('keyup',handleKeyUp);
   document.removeEventListener('visibilitychange',_onBlurReset);
   window.removeEventListener('blur',_onBlurReset);
+  document.removeEventListener('mousemove',_onMouseMove);
+  document.removeEventListener('touchstart',_onTouchStart);
+  document.removeEventListener('touchmove',_onTouchMove);
+}
+function _onMouseMove(e){
+  _qpMouseCenterX = e.clientX / window.innerWidth;
+  _qpMouseCenterY = e.clientY / window.innerHeight;
 }
 function _onBlurReset(){
-  keyState={};dasActive=false;stopDAS();stopSoftDrop();
+  keyState={}; dasState.dir = 0; dasState.arrAccum = 0; dasState.initialMove = false; dasState.source = null;
+  stopSoftDrop();
   if(puyoGameState)Object.values(_puyoDasTimers).forEach(t=>{clearTimeout(t.das);clearInterval(t.arr);});
   _puyoDasTimers={};
+  _dpadDasTimers={};
 }
 function handleKeyDown(e){
   if(!gameState||!gameState.alive)return;
@@ -12639,9 +14311,13 @@ function handleKeyDown(e){
   keyState[e.code]=true;
   // ゲーム用キーはブラウザのデフォルト動作を抑制
   if(_keyCodes().includes(e.code))e.preventDefault();
-  if(_isKey(e,'left')){gameState.move(-1);_dasStartedAt=performance.now();startDAS(-1);}
-  else if(_isKey(e,'right')){gameState.move(1);_dasStartedAt=performance.now();startDAS(1);}
-  else if(_isKey(e,'rotateCW'))gameState.rotate(1);
+  if(_isKey(e,'left')){
+    gameState.move(-1);
+    dasState.dir = -1; dasState.dasStart = performance.now(); dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.initialMove = true; dasState.source = 'keyboard';
+  } else if(_isKey(e,'right')){
+    gameState.move(1);
+    dasState.dir = 1; dasState.dasStart = performance.now(); dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.initialMove = true; dasState.source = 'keyboard';
+  } else if(_isKey(e,'rotateCW'))gameState.rotate(1);
   else if(_isKey(e,'rotateCCW'))gameState.rotate(-1);
   else if(_isKey(e,'rotate180'))gameState.rotate180();
   else if(_isKey(e,'softDrop'))startSoftDrop();
@@ -12652,47 +14328,62 @@ function handleKeyDown(e){
 }
 function handleKeyUp(e){
   keyState[e.code]=false;
-  if(e.code===_kb('left')||e.code===_kb('right')){
-    stopDAS();
+  if(e.code===_kb('left') || e.code===_kb('right')){
+    if(dasState.source === 'keyboard' && dasState.dir === (e.code===_kb('left') ? -1 : 1)){
+      dasState.dir = 0; dasState.arrAccum = 0; dasState.initialMove = false; dasState.source = null;
+    }
     if(renderer)renderer._wallBumpActive=false;
   }
   if(e.code===_kb('softDrop'))stopSoftDrop();
 }
-function startDAS(dir){
-  stopDAS();
-  dasActive=true;
-  das=setTimeout(()=>{
-    if(!dasActive)return;
-    // DCD (DAS Cut Delay): スポーン直後のDAS誤爆防止
-    const dcdMs=settings.dcdDelay||0;
-    let dcdStart=_dasStartedAt||0;
-    const elapsed=performance.now()-dcdStart;
-    const dcdWait=Math.max(0,dcdMs-elapsed);
-    const onArr=()=>{
-      if(!dasActive){stopDAS();return;}
-      if(!gameState||!gameState.alive){stopDAS();return;}
-      const iv=settings.arrInterval??20;
-      if(iv===0){
-        while(gameState&&gameState.alive&&gameState.move(dir));
-        arr=setInterval(()=>{
-          if(!gameState||!gameState.alive){stopDAS();return;}
-          if(!dasActive)return;
-          while(gameState&&gameState.alive&&gameState.move(dir));
-        },16);
-        return;
+let _gameFrameCount=0; // 遅延系フレーム数設定用のグローバルフレームカウンタ
+function processDAS(dt){
+  if(!gameState||!gameState.alive||dasState.dir === 0) return;
+  // 遅延系設定はms/フレーム数の両方に対応（フレーム数は実際の描画フレームを数える）
+  const dasFrames=settings.dasDelayUnit==='frames';
+  const arrFramesU=settings.arrIntervalUnit==='frames';
+  const dcdFrames=settings.dcdDelayUnit==='frames';
+  const dasRaw=settings.dasDelay ?? 133;
+  const arrRaw=settings.arrInterval ?? 20;
+  const dcdRaw=settings.dcdDelay || 0;
+  const now = performance.now();
+  const elapsed = now - dasState.dasStart;
+  // DCD: ミノ出現直後のDAS誤爆防止（出現からのフレーム/経過で判定）
+  if(dcdFrames){
+    if(gameState._spawnDasFrame!==undefined && _gameFrameCount-gameState._spawnDasFrame < dcdRaw) return;
+  }else if(dcdRaw>0 && gameState._spawnAt && now-gameState._spawnAt < dcdRaw) return;
+  // DAS delay
+  if(dasFrames){
+    if(_gameFrameCount - (dasState.frame0||0) < dasRaw) return;
+  }else if(elapsed < dasRaw) return;
+  // DAS delay passed, start ARR
+  if(arrRaw===0){
+    // Instant ARR: move every frame
+    while(gameState.alive && gameState.move(dasState.dir));
+    return;
+  }
+  if(arrFramesU){
+    dasState.arrFrameAcc=(dasState.arrFrameAcc||0)+1;
+    while(dasState.arrFrameAcc>=arrRaw){
+      if(!gameState||!gameState.alive) return;
+      if(!gameState.move(dasState.dir)){
+        dasState.arrFrameAcc=0;
+        break;
       }
-      arr=setInterval(()=>{
-        if(!gameState||!gameState.alive){stopDAS();return;}
-        if(!dasActive)return;
-        try{gameState.move(dir);}catch(e){}
-      },iv);
-    };
-    if(dcdWait>0)dasDcd=setTimeout(onArr,dcdWait);
-    else onArr();
-  },settings.dasDelay??133);
+      dasState.arrFrameAcc-=arrRaw;
+    }
+  }else{
+    dasState.arrAccum += dt;
+    while(dasState.arrAccum >= arrRaw){
+      if(!gameState||!gameState.alive) return;
+      if(!gameState.move(dasState.dir)){
+        dasState.arrAccum = 0; // reset on wall hit
+        break;
+      }
+      dasState.arrAccum -= arrRaw;
+    }
+  }
 }
-let _dasStartedAt=0;
-function stopDAS(){dasActive=false;if(das){clearTimeout(das);das=null;}if(dasDcd){clearTimeout(dasDcd);dasDcd=null;}if(arr){clearInterval(arr);arr=null;}}
 let _softDropping=false;
 function startSoftDrop(){
   _softDropping=true;
@@ -12701,10 +14392,36 @@ function startSoftDrop(){
   try{gameState.softDrop();}catch(e){}
 }
 function stopSoftDrop(){_softDropping=false;}
+// フレーム精度DASの状態リセット（旧setTimeout DAS時代の同名関数の代替）
+function stopDAS(){
+  dasState.dir=0;dasState.dasStart=0;dasState.arrAccum=0;dasState.initialMove=false;dasState.source=null;
+}
 
 // ---- Multiplayer ----
+socket.on('opponent_stats_update',(data)=>{
+  const{id,pps,apm,vs}=data;if(!id)return;
+  rankedLiveStats.opponent={pps:pps||0,apm:apm||0,vs:vs||0};
+  if(renderer&&renderer.opBoardData&&renderer.opBoardData[id]){
+    const d=renderer.opBoardData[id];
+    if(pps!==undefined)d.pps=pps;
+    if(apm!==undefined)d.apm=apm;
+    if(vs!==undefined)d.vs=vs;
+  }
+  syncRankBadge();
+});
+socket.on('bot_stats_update',(data)=>{
+  const{id,pps,apm,vs}=data;if(!id)return;
+  rankedLiveStats.opponent={pps:pps||0,apm:apm||0,vs:vs||0};
+  if(renderer&&renderer.opBoardData&&renderer.opBoardData[id]){
+    const d=renderer.opBoardData[id];
+    if(pps!==undefined)d.pps=pps;
+    if(apm!==undefined)d.apm=apm;
+    if(vs!==undefined)d.vs=vs;
+  }
+  syncRankBadge();
+});
 socket.on('opponent_update',(data)=>{
-  const{id,board,score,lines,level,currentPiece,nextPieces,holdPiece,garbageLines,pps,apm,vs,garbageQueue}=data;
+  const{id,board,score,lines,level,currentPiece,nextPieces,holdPiece,garbageLines,pps,apm,vs,garbageQueue,b2bCount,qpPermanentRows}=data;
   if(qpBoards!==undefined&&id){qpBoards[id]={board,score:score||0,lines:lines||0,level:level||1,currentPiece:currentPiece||null,nextPieces,holdPiece,alive:true};if(qpSelectedId===id)qpDrawPreview(id);}
   if(renderer&&renderer.onOpponentUpdate) renderer.onOpponentUpdate(id, data);
   if(!renderer||!renderer.opBoardData)return;
@@ -12727,6 +14444,8 @@ socket.on('opponent_update',(data)=>{
   if(apm!==undefined) d.apm=apm;
   if(vs!==undefined) d.vs=vs;
   if(garbageQueue!==undefined) d.garbageQueue=garbageQueue;
+  if(b2bCount!==undefined) d.b2bCount=b2bCount;
+  if(qpPermanentRows!==undefined) d._qpPermanentRows=qpPermanentRows;
 
   if(d.scoreTxt)d.scoreTxt.text=(score||0).toString().padStart(7,'0');
   
@@ -12743,7 +14462,7 @@ socket.on('opponent_update',(data)=>{
 
 // BOT board update (same structure as opponent_update)
 socket.on('bot_update',(data)=>{
-  const{id,board,score,lines,level,nextPieces,holdPiece,garbageLines,b2bCount,pps,apm,vs,garbageQueue,bombExplodedCells}=data;
+  const{id,board,score,lines,level,nextPieces,holdPiece,garbageLines,b2bCount,pps,apm,vs,garbageQueue,bombExplodedCells,qpPermanentRows}=data;
   if(qpBoards!==undefined&&id){qpBoards[id]={board,score:score||0,lines:lines||0,level:level||1,currentPiece:null,nextPieces,holdPiece,alive:true};if(qpSelectedId===id)qpDrawPreview(id);}
   if(renderer&&renderer.onOpponentUpdate) renderer.onOpponentUpdate(id, data);
   if(!renderer||!renderer.opBoardData)return;
@@ -12773,6 +14492,7 @@ socket.on('bot_update',(data)=>{
   if(vs!==undefined) d.vs=vs;
   if(garbageQueue!==undefined) d.garbageQueue=garbageQueue;
   if(bombExplodedCells!==undefined) d.bombExplodedCells=bombExplodedCells;
+  if(qpPermanentRows!==undefined) d._qpPermanentRows=qpPermanentRows;
 
   if(d.scoreTxt)d.scoreTxt.text=(score||0).toString().padStart(7,'0');
   
@@ -12841,7 +14561,7 @@ function _startBotPiecePlayback(id, d, type, path, stepMs){
     const k=Math.min(1,t/stepMs);
     let dr=((b.rotation-a.rotation+2)%4+4)%4-2;
     let rot=Math.round((a.rotation+dr*k)%4+4)%4;
-    setPiece({type,rotation:rot,x:a.x+(b.x-a.x)*k,y:Math.round(a.y+(b.y-a.y)*k)});
+    setPiece({type,rotation:rot,x:Math.round(a.x+(b.x-a.x)*k),y:Math.round(a.y+(b.y-a.y)*k)});
   },16);
 }
 socket.on('bot_piece_path',({id,type,path,stepMs})=>{
@@ -12859,6 +14579,7 @@ socket.on('opponent_piece_update',({id,currentPiece})=>{
   if(!renderer.opBoardData)return;
   const d=renderer.opBoardData[id];if(!d)return;
   d.currentPiece=currentPiece;
+  d.__qpPieceFreshUntil=performance.now()+250;
 });
 
 // QP: 盤面・ミノ・NEXT/HOLD の高頻度同期（100ms）。パス再生中は現在ミノを上書きしない。
@@ -12870,10 +14591,12 @@ socket.on('qp_live_update',({players})=>{
     const d=renderer.opBoardData&&renderer.opBoardData[id];
     if(d&&!d.dead){
       if(p.board) d.board=p.board;
-      if(p.currentPiece && !_botPathTimers[id]) d.currentPiece=p.currentPiece;
+      if(p.currentPiece && !_botPathTimers[id] && performance.now()>=(d.__qpPieceFreshUntil||0)) d.currentPiece=p.currentPiece;
       if(p.nextPieces) d.nextPieces=p.nextPieces;
       if(p.holdPiece!==undefined) d.holdPiece=p.holdPiece;
       if(p.garbageLines!==undefined) d.garbageLines=p.garbageLines;
+      if(p.garbageQueue!==undefined) d.garbageQueue=p.garbageQueue;
+      if(p.qpPermanentRows!==undefined) d._qpPermanentRows=p.qpPermanentRows;
       if(p.b2bCount!==undefined) d.b2bCount=p.b2bCount;
       if(p.combo!==undefined){ d.combo=p.combo; d.ren=p.combo; }
       // duo相方のミノをリアルタイムで描画
@@ -12930,30 +14653,10 @@ socket.on('qp_duo_beam',({fromId,toId,attack,lockX,lockY})=>{
   }
 });
 
-socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,duoHard,duoHardDirect,seriality,fromPuyo})=>{
+socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,duoHard,duoHardDirect,seriality,fromPuyo,backfire})=>{
   const h3 = holes3 || 0;
   const dhrd = duoHardDirect || duoHard; // duo hard: サーバーは duoHardDirect=true で送る（旧duoHard互換）
-  // ── Quick Play: B2B数に応じて受信ゴミ量を減衰（キャンセルではなく量をスケール） ──
-  // 倍率 = max(50, 100 - b2b/1.5) / 100 （b2b=0で100%、b2b=75で50%）
-  // 端数は持ち越して合計が正しくなるようにする
-  if(quickPlayMode && gameState && !(puyoGameState&&puyoGameState.alive)){
-    const b2b=gameState.b2bCount||0;
-    const mult=Math.max(50,100-b2b/1.5)/100;
-    if(mult<1){
-      const scaled=lines*mult+(gameState._qpB2BFrac||0);
-      const whole=Math.floor(scaled);
-      gameState._qpB2BFrac=scaled-whole;
-      console.log(`[QP B2B SCALE] b2b=${b2b} mult=${mult.toFixed(3)} lines=${whole}`);
-      lines=whole;
-    }else{
-      gameState._qpB2BFrac=0;
-    }
-    if(lines <= 0){
-      console.log('[RCV GARBAGE] -> fully reduced by QP B2B, not queued');
-      return;
-    }
-  }
-  console.log(`[RCV GARBAGE] lines=${lines} fromId=${fromId} holes3=${h3} mod=${targetMod} hasPuyo=${!!puyoGameState} puyoAlive=${puyoGameState?.alive} hasTetris=${!!gameState} duoHard=${!!dhrd} holeCol=${holeCol}`);
+  console.log(`[RCV GARBAGE] lines=${lines} fromId=${fromId} holes3=${h3} mod=${targetMod} hasPuyo=${!!puyoGameState} puyoAlive=${puyoGameState?.alive} hasTetris=${!!gameState} duoHard=${!!dhrd} holeCol=${holeCol} backfire=${!!backfire}`);
   ReplayRecorder.record('receive_garbage',{lines,fromId,holes3:h3});
   if(puyoGameState&&puyoGameState.alive){
     const mult=roomSettings.garbageMultiplier||2;
@@ -12966,8 +14669,8 @@ socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,d
   if(renderer&&renderer.onLinesReceived)renderer.onLinesReceived(lines,fromId);
   // duo hard: 相方からの直列穴ゴミはキューせず即座に盤面へ出現
   if(duoHardDirect){
-    console.log(`[RCV GARBAGE] -> applyGarbageDirect(${lines}) holeCol=${holeCol}`);
-    gameState.applyGarbageDirect(lines,fromId,holeCol);
+    console.log(`[RCV GARBAGE] -> applyGarbageDirect(${lines}) holeCol=${holeCol} seriality=${seriality}`);
+    gameState.applyGarbageDirect(lines,fromId,holeCol,seriality);
     return;
   }
   console.log(`[RCV GARBAGE] -> queueGarbage(${lines}) holes3=${h3} duoHard=${!!duoHard} holeCol=${holeCol} fromPuyo=${!!fromPuyo}`);
@@ -13062,6 +14765,7 @@ socket.on('attack_sent',({fromId,toId,attack,clearRows,cancelledByGarbage,lockX,
     // Show cancellation on opponent's board from lock position
     if(cancelledByGarbage>0 && renderer.opBoardData && renderer.opBoardData[toId]){
       const d=renderer.opBoardData[toId];
+      if(typeof renderer.onOpponentGarbageCancelled==='function')renderer.onOpponentGarbageCancelled(toId,cancelledByGarbage);
       let sx,sy;
       if(lockX!=null&&lockY!=null&&d){
         sx=d.origX+(lockX+2)*CELL;
@@ -13090,16 +14794,164 @@ socket.on('attack_sent',({fromId,toId,attack,clearRows,cancelledByGarbage,lockX,
   }
 });
 
-socket.on('game_end',({winner,winnerName,scores,forceEnded,hostId,cheeseClear,handCount,quickPlay})=>{
+socket.on('round_end',(data)=>{
+  stopDAS();stopSoftDrop();
+  stopRankedStatsTicker();
+  if(gameState)gameState.alive=false;
+  if(puyoGameState){puyoGameState.alive=false;puyoGameState.dropping=false;}
+  batchComboOpponentBuffers={};
+  if(gameState)gameState.batchComboBuffer=0;
+  if(ReplayRecorder.isRecording()){
+    const elapsed=gameState?performance.now()-gameState.startTime:0;
+    ReplayRecorder.stop(elapsed);
+    window._lastReplayData=ReplayRecorder.export();
+  }
+  if(rankedMode){rankPoints=data.points||{};rankPointTarget=data.target||rankPointTarget;syncRankBadge();}
+  showRoundCurtain(data);
+  addChatSystem(`🏆 Round ${data.round}: ${data.roundWinnerName||'Draw'}`);
+  if(isHost&&!isSpectator&&data.nextRoundInMs){
+    setTimeout(()=>closeRoundCurtain(),Math.max(0,data.nextRoundInMs-450));
+    setTimeout(()=>startGame(),data.nextRoundInMs);
+  }else if(!isHost){
+    addChatSystem('⏳ 次のラウンドを待っています...');
+  }
+});
+
+function showRankResult(data){
+  const rr=data.rankResult||{};
+  const old=document.getElementById('rank-result-overlay');if(old)old.remove();
+  const won=Number(rr.delta)>=0;
+  const delta=Number(rr.delta)||0;
+  const color=won?'#ffd700':'#4da3ff';
+  const from=Math.round(Number(rr.before&&rr.before.tr)||0);
+  const to=Math.round(Number(rr.after&&rr.after.tr)||0);
+  const overlay=document.createElement('div');
+  overlay.id='rank-result-overlay';
+  overlay.style.cssText='position:fixed;inset:0;z-index:9500;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.86);font-family:Orbitron,sans-serif;color:#fff';
+  overlay.innerHTML=`<div style="width:min(560px,92vw);padding:2.4rem 2rem;border:2px solid ${color};border-radius:16px;background:linear-gradient(160deg,rgba(10,15,30,0.98),rgba(20,10,40,0.98));text-align:center;box-shadow:0 0 80px ${color}55">
+    <div style="font-size:0.7rem;letter-spacing:0.2em;color:rgba(255,255,255,0.55)">RANKED MATCH COMPLETE</div>
+    <div class="rank-result-title ${won?'victory':'defeat'}" style="margin:1rem 0 0.2rem">${won?'VICTORY':'DEFEAT'}</div>
+    <div class="rank-result-tr" id="rank-result-tr">${from} TR</div>
+    <div id="rank-result-detail" style="opacity:0;font-size:0.72rem;color:rgba(255,255,255,0.55);margin-top:0.8rem;transition:opacity 0.5s ease">RANK ${rr.rank||myRankName} · INTERNAL RATE ${rr.after?Math.round(rr.after.internalRate):'—'}</div>
+    <button id="rank-result-back" class="btn btn-primary" style="display:none;margin-top:1.4rem">RANKED ロビーへ戻る</button>
+  </div>`;
+  document.body.appendChild(overlay);
+  const trEl=document.getElementById('rank-result-tr');
+  const detail=document.getElementById('rank-result-detail');
+  const btn=document.getElementById('rank-result-back');
+  setTimeout(()=>{
+    if(!document.body.contains(overlay))return;
+    if(trEl)trEl.classList.add('show');
+    const started=performance.now();const duration=1100;
+    const tick=(now)=>{
+      if(!document.body.contains(overlay))return;
+      const p=Math.min(1,(now-started)/duration);
+      const eased=1-Math.pow(1-p,3);
+      const value=Math.round(from+(to-from)*eased);
+      if(trEl)trEl.innerHTML=`${value} TR <span style="color:${color}">(${delta>=0?'+':''}${delta})</span>`;
+      if(p<1)requestAnimationFrame(tick);
+      else if(detail){detail.style.opacity='1';if(btn)btn.style.display='inline-block';}
+    };
+    requestAnimationFrame(tick);
+  },950);
+  if(btn)btn.onclick=()=>{overlay.remove();rankedReturnToLobby();};
+}
+
+socket.on('rank_end',(data)=>{
+  stopDAS();stopSoftDrop();
+  if(gameState)gameState.alive=false;
+  if(puyoGameState){puyoGameState.alive=false;puyoGameState.dropping=false;}
+  batchComboOpponentBuffers={};
+  if(gameState)gameState.batchComboBuffer=0;
+  if(ReplayRecorder.isRecording())ReplayRecorder.stop(performance.now()-(_qpMatchStartMs||performance.now()));
+  rankPoints=data.points||{};rankPointTarget=data.target||rankPointTarget;syncRankBadge();
+  showRoundCurtain({scores:data.scores||[],points:data.points||{},round:data.round,target:data.target,roundWinner:data.winner&&data.winner.id,roundWinnerName:data.winner&&data.winner.name});
+  addChatSystem(`🏆 Ranked round ${data.round}: ${(data.winner&&data.winner.name)||'Draw'}`);
+  if(isHost&&!isSpectator&&data.nextRoundInMs){
+    setTimeout(()=>closeRoundCurtain(),Math.max(0,data.nextRoundInMs-450));
+    setTimeout(()=>startGame(),data.nextRoundInMs);
+  }
+});
+
+socket.on('rank_match_end',(data)=>{
+  stopDAS();stopSoftDrop();
+  if(gameState)gameState.alive=false;
+  if(puyoGameState){puyoGameState.alive=false;puyoGameState.dropping=false;}
+  batchComboOpponentBuffers={};
+  qpMatchEnded=true;
+  if(ReplayRecorder.isRecording())ReplayRecorder.stop(performance.now()-(_qpMatchStartMs||performance.now()));
+  rankPoints=data.points||{};syncRankBadge();
+  showRoundCurtain({scores:data.scores||[],points:data.points||{},round:data.round,target:data.target,roundWinner:data.winner&&data.winner.id,roundWinnerName:data.winner&&data.winner.name});
+  const rr=data.rankResult||{};
+  if(rr.after)applyRankState({tr:rr.after.tr,rank:rr.rank,internalRate:rr.after.internalRate,target:data.target,points:data.points});
+  setTimeout(()=>{closeRoundCurtain();showRankResult(data);},1700);
+});
+
+let _curtainPointAnimToken=0,_curtainCloseTimer=null;
+function closeRoundCurtain(){
+  const overlay=document.getElementById('round-curtain-overlay');
+  if(!overlay||!overlay.classList.contains('open'))return;
+  _curtainPointAnimToken++;
+  clearTimeout(_curtainCloseTimer);
+  overlay.classList.add('closing');
+  _curtainCloseTimer=setTimeout(()=>{overlay.classList.remove('open','closing');},450);
+}
+
+function showRoundCurtain(data){
+  const overlay=document.getElementById('round-curtain-overlay');if(!overlay)return;
+  clearTimeout(_curtainCloseTimer);
+  _curtainPointAnimToken++;
+  const token=_curtainPointAnimToken;
+  const scores=data.scores||[];
+  const opponent=scores.find(s=>s.id!==myId)||null;
+  const leftScore=scores.find(s=>s.id===myId)||null;
+  const points=data.points||{};
+  const setText=(id,text)=>{const el=document.getElementById(id);if(el)el.textContent=text;};
+  setText('curtain-left-name',leftScore?leftScore.name:myName);
+  setText('curtain-right-name',opponent?opponent.name:'OPPONENT');
+  setText('curtain-left-points','0');
+  setText('curtain-right-points','0');
+  setText('curtain-round-label',`ROUND ${data.round||1} / FIRST TO ${data.target||7}`);
+  setText('curtain-winner-label',data.roundWinner===myId?'YOU WIN THE ROUND':`${data.roundWinnerName||'DRAW'}`);
+  [document.getElementById('curtain-left'),document.getElementById('curtain-right')].forEach(el=>{
+    if(!el)return;
+    el.classList.remove('curtain-win');
+    void el.offsetWidth;
+    el.classList.add('curtain-win');
+  });
+  overlay.classList.remove('open','closing');
+  void overlay.offsetWidth;
+  overlay.classList.add('open');
+  const leftTarget=points[myId]||0,rightTarget=opponent?(points[opponent.id]||0):0;
+  setTimeout(()=>{
+    if(token!==_curtainPointAnimToken||!overlay.classList.contains('open'))return;
+    const start=performance.now();
+    const tick=()=>{
+      if(token!==_curtainPointAnimToken||!overlay.classList.contains('open'))return;
+      const t=Math.min(1,(performance.now()-start)/650);
+      const e=1-Math.pow(1-t,3);
+      setText('curtain-left-points',Math.floor(leftTarget*e));
+      setText('curtain-right-points',Math.floor(rightTarget*e));
+      if(t<1)requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  },470);
+  if(data.roundWinner===myId)SFX.allClear();else SFX.gameover();
+}
+
+socket.on('game_end',({winner,winnerName,scores,forceEnded,hostId,cheeseClear,handCount,quickPlay,ranked,matchEnd,round,target,roundWinnerName,points,averages,rankResult})=>{
   stopDAS();stopSoftDrop();
   if(gameState)gameState.alive=false;
   if(puyoGameState){ puyoGameState.alive=false; puyoGameState.dropping=false; }
   batchComboOpponentBuffers = {};
   if(gameState) gameState.batchComboBuffer = 0;
-  // クイックプレイ: 人間全滅で終了 → リプレイ保存の選択を出してから試合前へ
+  // クイックプレイ: 人間全滅で終了 → リプレイ保存と達成mを確認してから試合前（QPロビー）へ
   if(quickPlay){
     isSpectator=false;
     qpMatchEnded=true;
+    // 死亡後は自動で再開しない（PLAYを押すまで新しい試合は始まらない）
+    qpAwaitingStart=true;
+    qpStartRequested=false;
     const hud=document.getElementById('qp-hud');if(hud)hud.style.display='none';
     const elapsed=performance.now()-(_qpMatchStartMs||performance.now());
     if(ReplayRecorder.isRecording())ReplayRecorder.stop(elapsed);
@@ -13114,6 +14966,17 @@ socket.on('game_end',({winner,winnerName,scores,forceEnded,hostId,cheeseClear,ha
     ReplayRecorder.stop(elapsed);
     window._lastReplayData = ReplayRecorder.export();
   }
+  if(ranked && matchEnd){
+    stopRankedStatsTicker();
+    isSpectator=false;
+    qpMatchEnded=true;
+    lastRankResult={rankResult,scores,points,round,target,winner,winnerName};
+    if(rankResult&&rankResult.after)applyRankState({tr:rankResult.after.tr,rank:rankResult.rank,internalRate:rankResult.after.internalRate,target:rankPointTarget,points});
+    const rh=document.getElementById('ranked-hud');if(rh)rh.style.display='none';
+    showRoundCurtain({scores,points,round,target,roundWinner:winner,roundWinnerName,averages});
+    setTimeout(()=>{closeRoundCurtain();showRankResult(lastRankResult);},1800);
+    return;
+  }
   if(isSpectator){
     // 観戦者はゲーム終了後にwaitingルームへ戻る
     isSpectator=false;
@@ -13126,9 +14989,11 @@ socket.on('game_end',({winner,winnerName,scores,forceEnded,hostId,cheeseClear,ha
     addChatSystem(forceEnded?'⚠ Game force-ended by host.':'🏁 Game ended. Returning to room...');
     return;
   }
+  if(matchEnd)showRoundCurtain({scores,points,round,target,roundWinner:winner,roundWinnerName,averages});
   if(!cheeseClear) {
     setTimeout(()=>{
-      showResult(winner,winnerName,scores);
+      closeRoundCurtain();
+      showResult(winner,winnerName,scores,{matchEnd,points,averages,round,target});
       if(hadReplay && window._lastReplayData){
         const rb = document.getElementById('result-replay-btns');
         if(rb) rb.style.display = '';
@@ -13235,13 +15100,18 @@ function _deleteRoomDueToInactivity(){
 
 
 
-function showResult(winner,winnerName,scores){
+function showResult(winner,winnerName,scores,extra={}){
   const o=document.getElementById('result-overlay');
   document.getElementById('result-title').textContent=winner===myId?'🏆 VICTORY!':'GAME OVER';
   document.getElementById('result-title').style.color=winner===myId?'#ffbe0b':'#ff006e';
-  document.getElementById('result-winner').textContent=`Winner: ${winnerName}`;
-  document.getElementById('result-scores').innerHTML=scores.sort((a,b)=>b.score-a.score).map(s=>
-    `<div class="result-score-row"><span>${s.name}${s.id===myId?' (YOU)':''}</span><span style="color:var(--neon-cyan)">${s.score.toString().padStart(7,'0')}</span></div><div style="display:flex;justify-content:space-between;font-size:0.7rem;color:rgba(255,255,255,0.45);padding:0.15rem 0.3rem 0.5rem 0.3rem;border-bottom:1px solid rgba(255,255,255,0.06)"><span>⚔ ${s.attackSent||0} sent</span><span>🗑 ${s.garbageReceived||0} received</span></div>`).join('');
+  document.getElementById('result-winner').textContent=extra.matchEnd?`MATCH WINNER: ${winnerName}`:`Winner: ${winnerName}`;
+  const pointRows=extra.matchEnd&&extra.points?`<div class="result-score-row"><span>🏆 MATCH POINTS</span><span style="color:var(--neon-yellow)">${Object.values(extra.points).join(' - ')}</span></div>`:'';
+  document.getElementById('result-scores').innerHTML=pointRows+scores.sort((a,b)=>(extra.points?(extra.points[b.id]||0)-(extra.points[a.id]||0):b.score-a.score)).map(s=>{
+    const avg=extra.averages&&extra.averages[s.id]?extra.averages[s.id]:null;
+    const avgStr=avg?`<span>⚡ ${avg.pps.toFixed(2)} PPS</span><span>✦ ${avg.apm.toFixed(1)} APM</span>`:`<span>⚔ ${s.attackSent||0} sent</span><span>🗑 ${s.garbageReceived||0} received</span>`;
+    const pts=extra.matchEnd&&extra.points?`<div style="font-size:0.75rem;color:var(--neon-yellow)">${extra.points[s.id]||0} pts</div>`:'';
+    return `<div class="result-score-row"><span>${s.name}${s.id===myId?' (YOU)':''}</span><span style="color:var(--neon-cyan)">${pts}${s.score.toString().padStart(7,'0')}</span></div><div style="display:flex;justify-content:space-between;font-size:0.7rem;color:rgba(255,255,255,0.45);padding:0.15rem 0.3rem 0.5rem 0.3rem;border-bottom:1px solid rgba(255,255,255,0.06)">${avgStr}</div>`;
+  }).join('');
   // ホストのみ「ルームに戻る」ボタンを表示
   const retBtn = document.getElementById('result-return-btn');
   if(retBtn) retBtn.style.display = isHost ? '' : 'none';
@@ -13342,24 +15212,34 @@ function showDpad(visible) {
   if (mobileControlsEnabled && visible) applyDpadLayout();
 }
 
-// Called on pointer-down for DAS keys (left/right/down)
+// Called on pointer-down for DAS keys (left/right/down) - uses unified frame-accurate DAS
 function _dpadStartDAS(key, action, repeatMs) {
   _dpadStopKey(key);
   action(); // immediate first fire
-  _dpadDasTimers[key] = {};
-  _dpadDasTimers[key].das = setTimeout(() => {
-    _dpadDasTimers[key].arr = setInterval(() => {
-      if (!gameState || !gameState.alive) { _dpadStopKey(key); return; }
-      action();
-    }, repeatMs);
-  }, settings.dasDelay??133);
+  const dir = key === 'left' ? -1 : 1;
+  // Only take over if keyboard isn't controlling this direction
+  if (dasState.source !== 'keyboard' || dasState.dir === dir) {
+    dasState.dir = dir;
+    dasState.dasStart = performance.now();
+    dasState.arrAccum = 0;
+    dasState.arrFrameAcc = 0;
+    dasState.frame0 = _gameFrameCount;
+    dasState.initialMove = true;
+    dasState.source = 'dpad';
+  }
+  _dpadDasTimers[key] = { dir }; // just track for stop
 }
 
 function _dpadStopKey(key) {
   const t = _dpadDasTimers[key];
   if (!t) return;
-  if (t.das) clearTimeout(t.das);
-  if (t.arr) clearInterval(t.arr);
+  // Only clear if dpad was controlling this direction
+  if (dasState.source === 'dpad' && dasState.dir === t.dir) {
+    dasState.dir = 0;
+    dasState.arrAccum = 0;
+    dasState.initialMove = false;
+    dasState.source = null;
+  }
   delete _dpadDasTimers[key];
 }
 
@@ -14400,7 +16280,7 @@ class PuyoGame {
     this.current=null;
     this.dropping=false;
     if(typeof _puyoOnGameOver==='function') _puyoOnGameOver(this.board);
-    if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:0});_enterSpectateOnDeath();}
+    if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:0,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();}
   }
 
   // Ghost: lowest valid pivot row
@@ -15113,7 +16993,7 @@ class PuyoRenderer {
                 if(!shape[gr][gc])continue;
                 const visR=cp.y+gr-boardStart;
                 if(visR<0||visR>=displayRows)continue;
-                const px=(cp.x+gc)*cell, py=visR*cell, s=cell-1;
+                const px=(Math.round(cp.x)+gc)*cell, py=visR*cell, s=cell-1;
                 const alpha=(cp.y+gr)<0?0.5:1;
                 d._tetrisGfx.beginFill(color,alpha);
                 d._tetrisGfx.drawRect(px+1,py+1,s-1,s-1);
@@ -15821,7 +17701,7 @@ class PuyoRenderer {
     if(this._qpWorld){
       if(typeof qpMatchHudSync==='function')qpMatchHudSync();
       this._qpLayoutOpponents(dt);
-      if(this._qpBgStarsG)qpBgStarsUpdateFor(this,dt);
+      if(this._qpBgStarsG)qpBgStarsUpdateFor(this,dt,this);
       if(this._qpSteamTex)qpRiseUpdateFor(this,dt);
     }
 
@@ -15831,10 +17711,22 @@ class PuyoRenderer {
   // QP: 生きている相手盤面を「自分のm中心の遠近マッピング」で背景に散らす（GameRenderer流）
   _qpLayoutOpponents(dt){
     if(typeof quickPlayMode==='undefined'||!quickPlayMode)return;
-    const ids=Object.keys(this.opPuyoData);
-    if(!ids.length)return;
+    const _allIds=Object.keys(this.opPuyoData);
+    if(!_allIds.length)return;
     const meS=qpPlayerMap&&qpPlayerMap[socket.id];
     const meM=(meS&&meS.m)||0;
+    const dispM=typeof qpMyDisplayM==='number'?qpMyDisplayM:meM;
+    const ids=_allIds.filter(id=>{
+      const st=qpPlayerMap&&qpPlayerMap[id];
+      return Math.abs((st?st.m:0)-dispM)<=300;
+    });
+    const _idSet=new Set(ids);
+    for(const id of _allIds){
+      if(_idSet.has(id))continue;
+      const dd=this.opPuyoData[id];
+      if(dd&&dd._cont&&dd._cont.visible)dd._cont.visible=false;
+    }
+    if(!ids.length)return;
     const bw=this._bW;
     const mainCX=this._myBX+bw/2;
     const center=this._myBY+this._bH/2;
@@ -15852,7 +17744,7 @@ class PuyoRenderer {
     const dn=depthList.length;
     depthList.forEach((e,i)=>{const dd=this.opPuyoData[e.id];if(dd)dd._qpDepth=dn>1?i/(dn-1):0;});
 
-    const visibleEnd=Math.min(ids.length,8);
+    const visibleEnd=Math.min(ids.length,10);
     ids.forEach((id,i)=>{
       const d=this.opPuyoData[id];
       if(!d||!d._cont)return;
@@ -15862,17 +17754,20 @@ class PuyoRenderer {
       const st=qpPlayerMap&&qpPlayerMap[id];
       const mm=st?st.m:0;
       const depth=d._qpDepth||0;
-      const perM=Math.max(0.01,this.H*0.035)*(0.82+0.36*laneT);
+      const perM=Math.max(0.01,this.H*0.014)*(0.82+0.36*laneT);
       const stagger=(laneT*2-1)*this.H*0.05;
-      const targetY=center-(mm-meM)*perM+stagger-depth*this.H*0.05;
-      const targetX=laneXFor(laneT,opW);
+      let targetY=center-(mm-meM)*perM+stagger-depth*this.H*0.05;
+      let targetX=laneXFor(laneT,opW);
+      // 画面内に収める（m差で大きく外れてもクリップ）
+      targetY=Math.max(8,Math.min(this.H-opH-8,targetY));
+      targetX=Math.max(4,Math.min(Math.max(4,this.W-opW-4),targetX));
       // 位置・スケールをフレームレート非依存の指数補間で滑らかに追従
       if(d._qpXCur===undefined||Math.abs(d._qpXCur-targetX)>this.W) d._qpXCur=targetX;
       else d._qpXCur+=(targetX-d._qpXCur)*(1-Math.exp(-dt/120));
       if(d._qpYCur===undefined||Math.abs(d._qpYCur-targetY)>this.H) d._qpYCur=targetY;
       else d._qpYCur+=(targetY-d._qpYCur)*(1-Math.exp(-dt/120));
       const dist=Math.abs(mm-meM);
-      const fs=Math.max(0.18,Math.min(1.0,Math.pow(0.9,Math.min(6,dist))*(1-0.45*depth)));
+      const fs=Math.max(0.25,Math.min(1.0,Math.pow(0.95,Math.min(16,dist))*(1-0.45*depth)));
       if(d._qpScaleCur===undefined) d._qpScaleCur=fs;
       else d._qpScaleCur+=(fs-d._qpScaleCur)*(1-Math.exp(-dt/180));
       d._cont.pivot.set(opW/2,opH/2);
@@ -16394,6 +18289,7 @@ function applySettingsToUI(){
   qge('particles-select',settings.particles);
   qge('shake-select',settings.shake);
   qge('error-banner-select',settings.errorBanner!==undefined?settings.errorBanner:'on');
+  qge('qp-depth-bg-select',settings.qpDepthBg?'on':'off');
   const si=settings.shakeIntensity??100;
   qge('shake-intensity',si);qgt('shake-intensity-val',si+'%');
   const shs=settings.shakeSpeed??100;
@@ -16412,11 +18308,17 @@ function applySettingsToUI(){
   const sdi=settings.softDropInterval??50;
   qge('soft-drop-interval',sdi);qgt('soft-drop-val',sdi===0?'INSTANT':sdi+'ms');
   const das=settings.dasDelay??133;
-  qge('das-delay-input',das);qgt('das-delay-val',das+'ms');
+  qge('das-delay-input',das);qgt('das-delay-val',das+((settings.dasDelayUnit==='frames')?'f':'ms'));
+  qge('das-delay-num',das);
+  qge('das-delay-unit',settings.dasDelayUnit||'ms');
   const arr=settings.arrInterval??20;
-  qge('arr-interval-input',arr);qgt('arr-interval-val',arr+'ms');
+  qge('arr-interval-input',arr);qgt('arr-interval-val',arr+((settings.arrIntervalUnit==='frames')?'f':'ms'));
+  qge('arr-interval-num',arr);
+  qge('arr-interval-unit',settings.arrIntervalUnit||'ms');
   const dcd=settings.dcdDelay||0;
-  qge('dcd-delay-input',dcd);qgt('dcd-delay-val',dcd+'ms');
+  qge('dcd-delay-input',dcd);qgt('dcd-delay-val',dcd+((settings.dcdDelayUnit==='frames')?'f':'ms'));
+  qge('dcd-delay-num',dcd);
+  qge('dcd-delay-unit',settings.dcdDelayUnit||'ms');
   sfxVol=settings.sfxVolume/100;
   if(typeof applyDpadLayout==='function')applyDpadLayout();
   if(typeof applyUiLayout==='function')applyUiLayout();

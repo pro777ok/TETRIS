@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cold Clear 2 — Multi-Bot Load Test Client</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --danger: #f43f5e;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .badge.connected { border-color: var(--ok); color: var(--ok); }
+    .badge.disconnected { border-color: var(--danger); color: var(--danger); }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: end;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      margin-bottom: 16px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    input[type="number"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      width: 110px;
+      font-size: 0.95rem;
+    }
+    button {
+      background: var(--accent);
+      color: #0f172a;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #334155;
+      color: var(--text);
+    }
+    button.danger {
+      background: var(--danger);
+      color: #fff;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .metric-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .metric-label { font-size: 0.75rem; color: var(--muted); }
+    .metric-value { font-size: 1.3rem; font-weight: 700; margin-top: 2px; }
+    .bots-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .bot-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    .bot-header {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    canvas {
+      background: #020617;
+      border: 1px solid #334155;
+      border-radius: 4px;
+    }
+    .bot-stats {
+      width: 100%;
+      font-size: 0.72rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Cold Clear 2 — Server-Side Multi-Bot Load Test</h1>
+    <span id="connStatus" class="badge disconnected">Disconnected</span>
+  </header>
+
+  <section class="controls">
+    <label>
+      Bot Count
+      <input id="botCount" type="number" min="0" max="64" value="4" />
+    </label>
+    <label>
+      Think Interval (ms)
+      <input id="thinkMs" type="number" min="0" max="2000" value="50" />
+    </label>
+    <button id="applyBtn">Apply / Start</button>
+    <button id="add4Btn" class="secondary">+4 Bots</button>
+    <button id="sub4Btn" class="secondary">-4 Bots</button>
+    <button id="stopAllBtn" class="danger">Stop All</button>
+  </section>
+
+  <section class="metrics">
+    <div class="metric-card"><div class="metric-label">Active Bots</div><div id="mActive" class="metric-value">0</div></div>
+    <div class="metric-card"><div class="metric-label">Total Moves / sec</div><div id="mMps" class="metric-value">0</div></div>
+    <div class="metric-card"><div class="metric-label">Avg Think Latency</div><div id="mLatency" class="metric-value">0 ms</div></div>
+    <div class="metric-card"><div class="metric-label">Total Lines Cleared</div><div id="mLines" class="metric-value">0</div></div>
+    <div class="metric-card"><div class="metric-label">Games Restarted</div><div id="mGames" class="metric-value">0</div></div>
+    <div class="metric-card"><div class="metric-label">Server RSS / CPU</div><div id="mSys" class="metric-value">-</div></div>
+  </section>
+
+  <section id="botsGrid" class="bots-grid"></section>
+
+  <script>
+    const COLORS = {
+      I: '#06b6d4',
+      O: '#eab308',
+      T: '#a855f7',
+      L: '#f97316',
+      J: '#3b82f6',
+      S: '#22c55e',
+      Z: '#ef4444',
+      G: '#64748b',
+    };
+
+    const connEl = document.getElementById('connStatus');
+    const botCountInput = document.getElementById('botCount');
+    const thinkMsInput = document.getElementById('thinkMs');
+    const botsGrid = document.getElementById('botsGrid');
+    const canvases = new Map();
+
+    let ws;
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}`);
+      ws.onopen = () => {
+        connEl.textContent = 'Connected';
+        connEl.className = 'badge connected';
+      };
+      ws.onclose = () => {
+        connEl.textContent = 'Disconnected';
+        connEl.className = 'badge disconnected';
+        setTimeout(connect, 1500);
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'state') {
+          renderMetrics(msg.metrics);
+          renderBots(msg.bots);
+        }
+      };
+    }
+
+    function sendCmd(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
+    }
+
+    document.getElementById('applyBtn').onclick = () => {
+      sendCmd({ type: 'setIntervalMs', ms: Number(thinkMsInput.value) });
+      sendCmd({ type: 'scale', count: Number(botCountInput.value) });
+    };
+    document.getElementById('add4Btn').onclick = () => {
+      const next = Math.min(64, Number(botCountInput.value) + 4);
+      botCountInput.value = next;
+      sendCmd({ type: 'scale', count: next });
+    };
+    document.getElementById('sub4Btn').onclick = () => {
+      const next = Math.max(0, Number(botCountInput.value) - 4);
+      botCountInput.value = next;
+      sendCmd({ type: 'scale', count: next });
+    };
+    document.getElementById('stopAllBtn').onclick = () => {
+      botCountInput.value = 0;
+      sendCmd({ type: 'stopAll' });
+    };
+
+    function renderMetrics(m) {
+      document.getElementById('mActive').textContent = m.activeBots;
+      document.getElementById('mMps').textContent = m.movesPerSec;
+      document.getElementById('mLatency').textContent = `${m.avgLatencyMs} ms`;
+      document.getElementById('mLines').textContent = m.totalLines;
+      document.getElementById('mGames').textContent = m.totalGames;
+      document.getElementById('mSys').textContent = `${m.serverRssMb} MB / ${m.cpuLoad1m}`;
+    }
+
+    function renderBots(bots) {
+      const activeIds = new Set(bots.map((b) => b.id));
+      for (const [id, entry] of canvases.entries()) {
+        if (!activeIds.has(id)) {
+          entry.card.remove();
+          canvases.delete(id);
+        }
+      }
+
+      for (const bot of bots) {
+        let entry = canvases.get(bot.id);
+        if (!entry) {
+          const card = document.createElement('div');
+          card.className = 'bot-card';
+          card.innerHTML = `
+            <div class="bot-header"><span>Bot #${bot.id}</span><span class="lat"></span></div>
+            <canvas width="120" height="240"></canvas>
+            <div class="bot-stats"><span class="mv"></span><span class="ln"></span></div>
+          `;
+          botsGrid.appendChild(card);
+          entry = {
+            card,
+            canvas: card.querySelector('canvas'),
+            lat: card.querySelector('.lat'),
+            mv: card.querySelector('.mv'),
+            ln: card.querySelector('.ln'),
+          };
+          canvases.set(bot.id, entry);
+        }
+
+        entry.lat.textContent = `${bot.avgLatencyMs}ms`;
+        entry.mv.textContent = `M:${bot.totalMoves}`;
+        entry.ln.textContent = `L:${bot.totalLines} G:${bot.gamesPlayed}`;
+
+        const ctx = entry.canvas.getContext('2d');
+        ctx.clearRect(0, 0, 120, 240);
+        const cell = 12;
+        for (let r = 0; r < bot.board.length; r++) {
+          for (let c = 0; c < bot.board[r].length; c++) {
+            const p = bot.board[r][c];
+            if (p) {
+              ctx.fillStyle = COLORS[p] || '#94a3b8';
+              ctx.fillRect(c * cell + 0.5, r * cell + 0.5, cell - 1, cell - 1);
+            }
+          }
+        }
+      }
+    }
+
+    connect();
+  </script>
+</body>
+</html>
