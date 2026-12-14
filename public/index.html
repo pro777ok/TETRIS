@@ -410,8 +410,8 @@
     border: 1px solid rgba(0,245,255,0.3);
     border-radius: 12px;
     padding: 2rem;
-    width: 400px;
-    max-height: 80vh;
+    width: min(720px, 92vw);
+    max-height: 88vh;
     overflow-y: auto;
   }
   .settings-card h2 { font-family: 'Orbitron', sans-serif; color: var(--neon-cyan); margin-bottom: 1.5rem; letter-spacing: 0.2em; }
@@ -1450,12 +1450,18 @@
     color: rgba(255,46,99,0.85);
   }
   #qp-hud-penalty-val { font-variant-numeric: tabular-nums; color: #ff2e63; }
-  @keyframes qpMissionFlash {
+  @keyframes qpMissionFlashY {
     0% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
-    35% { background: rgba(255,46,99,0.55); color: #fff; text-shadow: 0 0 12px #ff2e63, 0 0 22px #fff; }
+    35% { background: rgba(255,214,0,0.6); color: #fff; text-shadow: 0 0 12px #ffd700, 0 0 22px #fff; }
     100% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
   }
-  .qp-mission-flash { animation: qpMissionFlash 320ms ease-out; border-radius: 4px; }
+  @keyframes qpMissionFlashR {
+    0% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
+    35% { background: rgba(255,30,30,0.6); color: #fff; text-shadow: 0 0 12px #ff1e1e, 0 0 22px #fff; }
+    100% { background: rgba(255,255,255,0); color: inherit; text-shadow: none; }
+  }
+  .qp-mission-flash-y { animation: qpMissionFlashY 320ms ease-out; border-radius: 4px; }
+  .qp-mission-flash-r { animation: qpMissionFlashR 320ms ease-out; border-radius: 4px; }
   #qp-hud-mission {
     margin-top: 0.2rem;
     font-family: 'Share Tech Mono', monospace;
@@ -1588,6 +1594,11 @@
     flex-direction: column;
     align-items: center;
   }
+  @font-face {
+    font-family: 'DSEG7';
+    src: url('DSEG7Classic-Bold.ttf') format('truetype');
+    font-display: swap;
+  }
   .qp-gain-pop {
     font-family: 'Orbitron', sans-serif;
     font-size: 1.1rem;
@@ -1597,17 +1608,19 @@
     pointer-events: none;
     white-space: nowrap;
     z-index: 70;
-    animation: qpGainSuck 1s cubic-bezier(.55,0,1,1) forwards;
+    animation: qpGainSuck 1.5s cubic-bezier(.55,0,1,1) forwards;
   }
   @keyframes qpGainSuck {
     0%   { opacity: 1; transform: translate(-50%,-170%) scale(1); }
-    50%  { opacity: 1; transform: translate(-50%,-170%) scale(1); }
+    66%  { opacity: 1; transform: translate(-50%,-170%) scale(1); }
     100% { opacity: 0; transform: translate(-50%,-50%) scale(0.22); }
   }
   .qp-gain-pop-duo { animation: qpGainDuoSuck 1s cubic-bezier(.55,0,1,1) forwards; }
   @keyframes qpGainDuoSuck {
     0%   { opacity: 1; transform: translate(-50%,0) scale(1); }
-    50%  { opacity: 1; transform: translate(-50%,0) scale(1); }
+    35%  { opacity: 1; transform: translate(-50%,0) scale(1); }
+    /* mのすぐ手前まで近づいて（97%）から最後だけフェードアウトして吸い込まれる */
+    82%  { opacity: 1; transform: translate(calc(-50% + var(--gx100)*0.97),calc(var(--gy100)*0.97)) scale(0.4); }
     100% { opacity: 0; transform: translate(calc(-50% + var(--gx100)),var(--gy100)) scale(0.22); }
   }
   .qp-bonus-pop {
@@ -1913,6 +1926,7 @@
           <label><input type="checkbox" data-mod="laststand" onchange="setPlayerModToggle('laststand',this.checked)"> ラストスタンド</label>
           <label><input type="checkbox" data-mod="badhole" onchange="setPlayerModToggle('badhole',this.checked)"> バッドホール</label>
           <label><input type="checkbox" data-mod="backfire" onchange="setPlayerModToggle('backfire',this.checked)"> バックファイア</label>
+          <label><input type="checkbox" data-mod="blazing" onchange="setPlayerModToggle('blazing',this.checked)"> ブレイジング</label>
           <label><input type="checkbox" data-mod="tower" onchange="setPlayerModToggle('tower',this.checked)"> タワー</label>
           <label><input type="checkbox" data-mod="helmet" onchange="setPlayerModToggle('helmet',this.checked)"> ヘルメット</label>
           <label><input type="checkbox" data-mod="rock" onchange="setPlayerModToggle('rock',this.checked)"> ロック</label>
@@ -1923,6 +1937,7 @@
           <label><input type="checkbox" data-mod="dice" onchange="setPlayerModToggle('dice',this.checked)"> サイコロ</label>
           <label><input type="checkbox" data-mod="freefall" onchange="setPlayerModToggle('freefall',this.checked)"> フリーフォール</label>
           <label><input type="checkbox" data-mod="snow" onchange="setPlayerModToggle('snow',this.checked)"> スノー</label>
+          <label><input type="checkbox" data-mod="exile" onchange="setPlayerModToggle('exile',this.checked)"> イグザイル</label>
           <label><input type="checkbox" data-mod="end" onchange="setPlayerModToggle('end',this.checked)"> エンド</label>
           <label><input type="checkbox" data-mod="block" onchange="setPlayerModToggle('block',this.checked)"> ブロック</label>
         </div>
@@ -2046,6 +2061,18 @@
       <div id="qp-invite-wrap" class="qp-duo-wrap">
         <div class="qp-duo-title">📨 ONLINE DUO <span class="qp-duo-sub">招待したプレイヤーがホストの相方になります</span></div>
         <div id="qp-invite-list"></div>
+      </div>
+      <div id="qp-mrank-wrap" class="qp-duo-wrap" style="display:none">
+        <div class="qp-duo-title">🏆 M RANKING <span class="qp-duo-sub">登ったmのランキング（MOD/モード別）</span></div>
+        <div id="qp-mrank-cats" style="display:flex;flex-wrap:wrap;gap:0.5rem 1rem;font-size:0.68rem;">
+          <div class="qp-mrank-cat" data-cat="fourwide"><b style="color:#c0c0ff">4WIDE</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="warlock"><b style="color:#b26bff">WARLOCK</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="allspin"><b style="color:#ffd166">ALLSPIN</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="laststand"><b style="color:#ff6b6b">LASTSTAND</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="expertmode"><b style="color:#ff2e63">EXPERT</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="dropmode"><b style="color:#00f5ff">DROP</b><div class="qp-mrank-rows"></div></div>
+          <div class="qp-mrank-cat" data-cat="normal"><b style="color:#7ef7c0">NORMAL</b><div class="qp-mrank-rows"></div></div>
+        </div>
       </div>
 
     </div>
@@ -2200,6 +2227,7 @@
               <label><input type="checkbox" data-mod="laststand"> ラストスタンド</label>
               <label><input type="checkbox" data-mod="badhole"> バッドホール</label>
               <label><input type="checkbox" data-mod="backfire"> バックファイア</label>
+              <label><input type="checkbox" data-mod="blazing"> ブレイジング</label>
               <label><input type="checkbox" data-mod="tower"> タワー</label>
               <label><input type="checkbox" data-mod="helmet"> ヘルメット</label>
               <label><input type="checkbox" data-mod="rock"> ロック</label>
@@ -2210,6 +2238,7 @@
               <label><input type="checkbox" data-mod="dice"> サイコロ</label>
               <label><input type="checkbox" data-mod="freefall"> フリーフォール</label>
               <label><input type="checkbox" data-mod="snow"> スノー</label>
+              <label><input type="checkbox" data-mod="exile"> イグザイル</label>
               <label><input type="checkbox" data-mod="end"> エンド</label>
               <label><input type="checkbox" data-mod="block"> ブロック</label>
               </div>
@@ -2491,6 +2520,7 @@
           <label><input type="checkbox" data-mod="laststand" onchange="setPlayerModToggle('laststand',this.checked)"> ラストスタンド</label>
           <label><input type="checkbox" data-mod="badhole" onchange="setPlayerModToggle('badhole',this.checked)"> バッドホール</label>
           <label><input type="checkbox" data-mod="backfire" onchange="setPlayerModToggle('backfire',this.checked)"> バックファイア</label>
+          <label><input type="checkbox" data-mod="blazing" onchange="setPlayerModToggle('blazing',this.checked)"> ブレイジング</label>
           <label><input type="checkbox" data-mod="tower" onchange="setPlayerModToggle('tower',this.checked)"> タワー</label>
           <label><input type="checkbox" data-mod="helmet" onchange="setPlayerModToggle('helmet',this.checked)"> ヘルメット</label>
           <label><input type="checkbox" data-mod="rock" onchange="setPlayerModToggle('rock',this.checked)"> ロック</label>
@@ -2611,7 +2641,7 @@
 <!-- Settings Modal -->
 <div id="settings-modal">
   <div class="settings-card">
-    <h2 class="settings-sec-head" onclick="toggleSettingsSection('sec-graphics')">▼ ⚙ GRAPHICS</h2>
+    <h2 class="settings-sec-head" onclick="toggleSettingsSection('sec-graphics')">▶ ⚙ GRAPHICS</h2>
     <div id="sec-graphics" class="settings-sec">
     <div class="settings-row">
       <label>GHOST PIECE OPACITY <span class="settings-val" id="ghost-val">40%</span></label>
@@ -2632,14 +2662,6 @@
       </select>
     </div>
     <div class="settings-row">
-      <label>PARTICLE EFFECTS</label>
-      <select id="particles-select" onchange="updateSetting('particles',this.value)">
-        <option value="off">OFF</option>
-        <option value="low">LOW</option>
-        <option value="high" selected>HIGH</option>
-      </select>
-    </div>
-    <div class="settings-row">
       <label>BOARD SHAKE</label>
       <select id="shake-select" onchange="updateSetting('shake',this.value)">
         <option value="off">OFF</option>
@@ -2651,6 +2673,14 @@
       <select id="error-banner-select" onchange="updateSetting('errorBanner',this.value)">
         <option value="on" selected>ON (エラー時に赤帯表示)</option>
         <option value="off">OFF (隠す)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>BOARD BLOOM (盤面のブルーム効果)</label>
+      <select id="bloom-select" onchange="updateSetting('bloom',this.value)">
+        <option value="off" selected>OFF</option>
+        <option value="low">LOW</option>
+        <option value="high">HIGH</option>
       </select>
     </div>
     <div class="settings-row">
@@ -2669,26 +2699,38 @@
       <input type="range" id="shake-speed" min="25" max="300" step="5" value="100" oninput="updateSetting('shakeSpeed',this.value)">
     </div>
     <div class="settings-row">
-      <label>SFX VOLUME <span class="settings-val" id="sfx-val">70%</span></label>
-      <input type="range" id="sfx-volume" min="0" max="100" value="70" oninput="updateSetting('sfx',this.value)">
-    </div>
-    <div class="settings-row">
-      <label>SOFT DROP SPEED <span class="settings-val" id="soft-drop-val">50ms</span></label>
-      <input type="range" id="soft-drop-interval" min="0" max="100" step="5" value="50" oninput="updateSetting('softDropInterval',this.value)">
-    </div>
-    <div class="settings-row">
       <label>TILT ON SPIN</label>
       <select id="tilt-select" onchange="updateSetting('tilt',this.value)">
         <option value="off">OFF</option>
         <option value="on" selected>ON</option>
       </select>
     </div>
+    </div>
+
+    <h2 class="settings-sec-head" onclick="toggleSettingsSection('sec-particles')">▶ ✨ PARTICLES</h2>
+    <div id="sec-particles" class="settings-sec">
     <div class="settings-row">
-      <label>MAX FRAMERATE <span class="settings-val" id="maxfps-val">144fps</span></label>
-      <input type="range" id="maxfps-input" min="30" max="360" step="10" value="144" oninput="updateSetting('maxFPS',this.value)">
+      <label>PARTICLE EFFECTS</label>
+      <select id="particles-select" onchange="updateSetting('particles',this.value)">
+        <option value="off">OFF</option>
+        <option value="low">LOW</option>
+        <option value="high" selected>HIGH</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>PARTICLE AMOUNT <span class="settings-val" id="particle-amount-val">100%</span></label>
+      <input type="range" id="particle-amount" min="0" max="200" step="5" value="100" oninput="updateSetting('particleAmount',this.value)">
+    </div>
+    <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">パーティクル全体の量（%）。100%で通常、0%で非表示、200%で2倍</div>
+    </div>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-sound')">▶ 🔊 SOUND</h2>
+    <div id="sec-sound" class="settings-sec">
+    <div class="settings-row">
+      <label>SFX VOLUME <span class="settings-val" id="sfx-val">70%</span></label>
+      <input type="range" id="sfx-volume" min="0" max="100" value="70" oninput="updateSetting('sfx',this.value)">
     </div>
     </div>
-    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-attack')">▼ 🎯 ATTACK EFFECTS</h2>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-attack')">▶ 🎯 ATTACK EFFECTS</h2>
     <div id="sec-attack" class="settings-sec">
       <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">ライン送信時の矢印と波紋エフェクト</div>
       <div class="settings-row">
@@ -2712,7 +2754,7 @@
       </div>
       <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">波紋が広がる速さ</div>
     </div>
-    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-background')">▼ 🖼 BACKGROUND</h2>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-background')">▶ 🖼 BACKGROUND</h2>
     <div id="sec-background" class="settings-sec">
     <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">ゲーム画面の背景画像を設定</div>
     <div class="settings-row" style="flex-direction:column;align-items:flex-start;gap:0.4rem">
@@ -2728,7 +2770,7 @@
       <input type="range" id="bg-opacity-input" min="0" max="100" value="30" oninput="updateBgOpacity(this.value)">
     </div>
     </div>
-    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-ui-layout')">▼ 🖥 UI LAYOUT</h2>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-ui-layout')">▶ 🖥 UI LAYOUT</h2>
     <div id="sec-ui-layout" class="settings-sec">
     <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">ゲーム画面の枠・数字の位置とサイズ（ゲーム再起動で反映）</div>
     <div class="settings-row">
@@ -2752,9 +2794,63 @@
         oninput="document.getElementById('side-ui-font-scale-val').textContent=this.value+'%';updateSetting('uiLayout',{sideUiFontScale:+this.value})">
     </div>
     </div>
-    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-controls')">▼ ⌨ CONTROLS</h2>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-performance')">▶ ⚡ PERFORMANCE</h2>
+    <div id="sec-performance" class="settings-sec">
+    <div class="settings-row">
+      <label>MAX FRAMERATE <span class="settings-val" id="maxfps-val">144fps</span></label>
+      <input type="range" id="maxfps-input" min="30" max="360" step="10" value="144" oninput="updateSetting('maxFPS',this.value)">
+    </div>
+    <div class="settings-row">
+      <label>軽量化: 盤面描画の最適化（変化時のみ再描画）</label>
+      <select id="opt-board-draw" onchange="updateSetting('optBoardDraw',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>軽量化: NEXT/HOLD描画の最適化</label>
+      <select id="opt-next-hold" onchange="updateSetting('optNextHold',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>軽量化: 相手盤面の描画を30fpsに</label>
+      <select id="opt-opponent-half" onchange="updateSetting('optOpponentHalf',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>軽量化: ライブ更新の適用を5Hzに間引き</label>
+      <select id="opt-live-half" onchange="updateSetting('optLiveHalf',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>クイックプレイ: 背景のbot盤面を表示</label>
+      <select id="qp-bg-bots" onchange="updateSetting('qpBgBots',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (背景のbotを隠す)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>軽量化: ブルームを隔フレーム更新</label>
+      <select id="opt-bloom-half" onchange="updateSetting('optBloomHalf',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    <div class="settings-row">
+      <label>軽量化: 背景の星をスプライト描画</label>
+      <select id="opt-star-sprites" onchange="updateSetting('optStarSprites',this.value)">
+        <option value="on" selected>ON</option><option value="off">OFF (不具合時)</option>
+      </select>
+    </div>
+    </div>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-controls')">▶ ⌨ CONTROLS</h2>
     <div id="sec-controls" class="settings-sec">
     <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">Left / Right key repeat settings</div>
+    <div class="settings-row">
+      <label>SOFT DROP SPEED <span class="settings-val" id="soft-drop-val">50ms</span></label>
+      <input type="range" id="soft-drop-interval" min="0" max="100" step="5" value="50" oninput="updateSetting('softDropInterval',this.value)">
+    </div>
+
     <div class="settings-row">
       <label>DAS DELAY <span class="settings-val" id="das-delay-val">133ms</span></label>
       <input type="range" id="das-delay-input" min="0" max="300" step="1" value="133" oninput="updateSetting('dasDelay',this.value)">
@@ -2794,7 +2890,11 @@
     </div>
     <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin:-0.3rem 0 0.5rem;letter-spacing:0.03em;">タップとスワイプの判定距離 (小さい=敏感, 大きい=タップしやすい)</div>
     </div>
-    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-keybinds')">▼ 🔑 KEY BINDINGS</h2>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-fx')">▶ ✨ PARTICLES (個別FX)</h2>
+    <div id="sec-fx" class="settings-sec">
+    <div style="color:rgba(255,255,255,0.25);font-size:0.65rem;margin-bottom:0.5rem;letter-spacing:0.03em;">エフェクトごとに表示ON/OFFと量（×0.5〜×2）を設定できます</div>
+    </div>
+    <h2 class="settings-sec-head" style="margin-top:1rem" onclick="toggleSettingsSection('sec-keybinds')">▶ 🔑 KEY BINDINGS</h2>
     <div id="sec-keybinds" class="settings-sec">
     <div style="color:rgba(255,255,255,0.35);font-size:0.7rem;margin-bottom:0.6rem;letter-spacing:0.05em;">ボタンを押してからキーを入力。ESCでキャンセル</div>
     <div class="keybind-row"><label>LEFT</label><button type="button" class="keybind-btn" id="key-left-btn" onclick="startKeyCapture('left')">←</button></div>
@@ -2895,6 +2995,7 @@
 </div>
 
 
+<script src="stats.min.js"></script>
 <script src="missions.js"></script>
 <script src="game.js"></script>
 </body>

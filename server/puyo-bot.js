@@ -20,7 +20,7 @@ const PuyoAI = require('../puyo-ai2.js');
 const { getPool } = require('./puyo-ai-pool.js');
 
 const PUYO_COLS = 6;
-const PUYO_ROWS = 13;                 // row0=hidden, rows1-12 visible
+const PUYO_ROWS = 14;                 // 公式準拠14段: row0=幽霊段(自動クリア), row1=13段目(隠し), rows2-13=可視12段
 const PUYO_VISIBLE_ROWS = 12;         // puyo-ai2.js の盤面は 6x12（隠し行なし）
 const PUYO_COLOR_COUNT = 4;           // クライアント PUYO_COLOR_COUNT と同値
 const PUYO_OJAMA = 6;                 // おじゃま色
@@ -315,7 +315,7 @@ function evaluate(b) {
       if (v && v !== PUYO_OJAMA && b[r + 1][c] === v) score += W_ADJ;
     }
   }
-  // 4) 列高さ（well を低く保つ。上に積もるほど重く）
+  // 4) 列高さ（well を低く保つ。上に積もるほど重く）— 14段系: row2=可視最上段
   for (let c = 0; c < PUYO_COLS; c++) {
     let h = 0;
     for (let r = 0; r < PUYO_ROWS; r++) if (b[r][c] !== 0) { h = PUYO_ROWS - r; break; }
@@ -323,8 +323,8 @@ function evaluate(b) {
     if (h > 12) score -= W_H3 * (h - 12);
     if (h > 11) score -= W_H4 * (h - 11);
   }
-  // 5) 隠し行(r=0) とスポーン位置(1,2) に乗せるのは致命的
-  for (let c = 0; c < PUYO_COLS; c++) if (b[0][c] !== 0) score -= W_ROW0;
+  // 5) 幽霊段(row0)は自動クリアされるため軽度、13段目(row1)のスポーン位置は致命的
+  for (let c = 0; c < PUYO_COLS; c++) if (b[0][c] !== 0) score -= W_ROW0 * 0.3;
   if (b[1][2] !== 0) score -= W_ROW1_SPAWN;
   // 6) 盤上のおじゃま
   score -= W_OJAMA * ojama;
@@ -398,7 +398,12 @@ class PuyoBot {
   _randColor() { return Math.floor(this.rng() * PUYO_COLOR_COUNT) + 1; }
   _makePair() { return [this._randColor(), this._randColor()]; }
 
-  _checkTopOut() { return this.puyoBoard[0][2] !== 0 || this.puyoBoard[1][2] !== 0; }
+  _checkTopOut() { return this.puyoBoard[2] && this.puyoBoard[2][2] !== 0; }
+
+  // 幽霊段(14段目=row0)のぷよを消滅させる（クライアント _clearGhostRow と同じ）
+  _clearGhostRow() {
+    for (let c = 0; c < PUYO_COLS; c++) this.puyoBoard[0][c] = 0;
+  }
 
   _spawnPair() {
     const pair = this.nextQueue.shift();
@@ -438,6 +443,8 @@ class PuyoBot {
       else waiting.push(v);
     }
     if (total <= 0) { this.ojamaQueue = waiting; return; }
+    // 公式準拠: 1回の無消去着手で降すおじゃまは最大30個（クライアントと同じ）
+    total = Math.min(total, 30);
     // 上限を超えた分は「すでに到達済み」のままキューへ残し、次手からゆっくり流す
     if (cap > 0 && total > cap) {
       waiting.push({ amount: total - cap, time: now - PUYO_OJAMA_READY_MS });
@@ -681,9 +688,11 @@ class PuyoBot {
       if (!this.alive || !this.current) { done(); return; }
       this.current = null;
       if (!placePair(this.puyoBoard, colors, move.rot, move.pivotC)) { this._topOut('place-failed'); done(); return; }
+      this._clearGhostRow();
       // 連鎖解決で実際に落ちたセルを採取して、相手の盤面に落下アニメを出す
       const fallMoves = [];
       const res = resolveChain(this.puyoBoard, fallMoves);
+      this._clearGhostRow();
       if (res.chain > 0) {
         this.chain = res.chain;
         this._updateCombo(true);
@@ -698,12 +707,8 @@ class PuyoBot {
         // ぷよを消している間にゴミを降らすと自分の連鎖が潰れるため、
         // 連鎖が終わって盤が静止している（= 消せなかった）ときだけゴミを降ろす。
         this._applyOjama();
-        // _applyOjama は row0（盤頂の隠し行）から書き込む。クライアントは _lock 内で
-        // place/_resolveChain より前に適用し、直後の重力で底へ落としてバランスを取っている。
-        // bot は「消えなかった着手の後」という順番を要求されているため適用後に重力をかける。
-        // これをしないとゴミが盤頂の隠し行に残り _checkTopOut() が即成立して、
-        // ゴミを1個受け取った瞬間にゲームオーバーになる。
         applyGravity(this.puyoBoard, fallMoves);
+        this._clearGhostRow();
       }
       if (fallMoves.length) this._emitFall(fallMoves);
       // 連鎖倍率ブースト → 攻撃送信（クライアントは連鎖終端で毎回実施する）

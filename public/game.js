@@ -2,20 +2,96 @@
 
 // ---- Settings ----
 let _gameTickerFn = null; // stored game ticker callback for cleanup
-function _addGameTicker(fn) {
-  if (_gameTickerFn) gameApp.ticker.remove(_gameTickerFn);
-  _gameTickerFn = fn;
-  gameApp.ticker.add(fn);
+// stats.js パネル（画面左下・目立たない位置）。tick単位でFPSを計測
+function _statsPanelEnsure(){
+  if(window._statsPanel||typeof Stats==='undefined')return;
+  try{
+    const st=new Stats();
+    st.showPanel(0); // 0=FPS / 1=MS / 2=MB（クリックで切替可能）
+    st.dom.style.cssText='position:fixed;left:4px;bottom:4px;top:auto;right:auto;opacity:0.55;z-index:60;transform:scale(0.75);transform-origin:left bottom;';
+    document.body.appendChild(st.dom);
+    window._statsPanel=st;
+  }catch(e){}
 }
+function _addGameTicker(fn) {
+  _statsPanelEnsure();
+  if (_gameTickerFn) gameApp.ticker.remove(_gameTickerFn);
+  _gameTickerFn = (t)=>{const sp=window._statsPanel;if(sp)sp.begin();fn(t);if(sp)sp.end();};
+  gameApp.ticker.add(_gameTickerFn);
+}
+if(typeof document!=='undefined'&&document.body)_statsPanelEnsure();
+else if(typeof document!=='undefined')document.addEventListener('DOMContentLoaded',_statsPanelEnsure);
 
 let mobileControlsEnabled = false; // Mobile controls toggle
-const DEFAULT_SETTINGS={ghostOpacity:40,quality:'ultra',particles:'high',shake:'on',shakeIntensity:100,sfxVolume:70,tilt:'on',softDropInterval:50,dasDelay:133,arrInterval:20,dcdDelay:0,dasDelayUnit:'ms',arrIntervalUnit:'ms',dcdDelayUnit:'ms',swipeThreshold:10,maxFPS:144,arrowSpeed:100,arrowSize:100,shakeSpeed:100,rippleStrength:100,rippleSpeed:100,
+const DEFAULT_SETTINGS={ghostOpacity:40,quality:'ultra',particles:'high',particleAmount:100,shake:'on',shakeIntensity:100,sfxVolume:70,tilt:'on',softDropInterval:50,dasDelay:133,arrInterval:20,dcdDelay:0,dasDelayUnit:'ms',arrIntervalUnit:'ms',dcdDelayUnit:'ms',swipeThreshold:10,optBoardDraw:true,optNextHold:true,optOpponentHalf:true,optLiveHalf:true,optBloomHalf:true,optStarSprites:true,qpBgBots:true,maxFPS:144,arrowSpeed:100,arrowSize:100,shakeSpeed:100,rippleStrength:100,rippleSpeed:100,
   overlayOpacity:33,
   errorBanner:'on',
-  qpDepthBg:false,
+  qpDepthBg:false,bloom:'off',
   uiLayout:{boardOffsetY:0,boardScale:100,sideUiOffsetY:0,sideUiFontScale:100},
   dpad:{cross:{x:2,y:55,size:160,opacity:80},shift:{x:2,y:80,size:80,opacity:80},harddrop:{x:20,y:80,size:80,opacity:80},z:{x:38,y:80,size:80,opacity:80},swapCenterDown:false},
-  keys:{left:'ArrowLeft',right:'ArrowRight',rotateCW:'ArrowUp',rotateCCW:'KeyZ',rotate180:'KeyA',softDrop:'ArrowDown',hardDrop:'Space',hold:'KeyC',undo:'KeyU',reset:'KeyR'}};
+  keys:{left:'ArrowLeft',right:'ArrowRight',rotateCW:'ArrowUp',rotateCCW:'KeyZ',rotate180:'KeyA',softDrop:'ArrowDown',hardDrop:'Space',hold:'KeyC',undo:'KeyU',reset:'KeyR'},
+  // 個別FX倍率（0=OFF / 0.5=半分 / 1=通常 / 2=2倍）。設定UIの「PARTICLES (個別FX)」で変更
+  fx:{debris:1,triangles:1,hardDrop:1,glassGlint:1,sparkle:1,b2bBurst:1,b2bBadgeBars:1,badgeSteam:1,fisheye:1,arrows:1,duoBeam:1,smoke:1,opClear:1,opDebris:1,opTriangles:1,opB2b:1,opBomb:1,cotton:1,steam:1,stars:1,leaderFire:1}};
+// 個別FX設定の取得（0=OFF / 0.5=半分 / 1=通常 / 2=2倍）
+function fxVal(name){
+  const fx=settings.fx;
+  if(!fx)return 1;
+  const v=fx[name];
+  if(v==null)return 1;
+  return Math.max(0,Math.min(2,+v||0));
+}
+const FX_DEFS=[
+  ['debris','ライン消去デブリ（自盤面の白い四角）'],
+  ['triangles','直角三角形（自盤面・ライン消去）'],
+  ['hardDrop','ハードドロップ粒子（アステロイド+上昇）'],
+  ['glassGlint','ガラスのキラっ光'],
+  ['sparkle','スピンの四芒星キラキラ'],
+  ['b2bBurst','B2B枠の棒+粒クラスタ'],
+  ['b2bBadgeBars','B2Bバッジの棒（継続放出）'],
+  ['badgeSteam','B2B解除ポップの白湯気'],
+  ['fisheye','魚眼波紋の白リング'],
+  ['arrows','攻撃矢印（送信/B2B解除）'],
+  ['duoBeam','稲妻（duoビーム）'],
+  ['smoke','危機の煙'],
+  ['opClear','相手のライン消去ドット+リング'],
+  ['opDebris','相手のデブリ（白い四角）'],
+  ['opTriangles','相手の直角三角形'],
+  ['opB2b','相手のB2B棒（枠+バッジ）'],
+  ['opBomb','相手の爆弾爆発'],
+  ['cotton','背景の白い綿'],
+  ['steam','湯気'],
+  ['stars','背景の星'],
+  ['leaderFire','リーダー演出の炎'],
+];
+// 設定UIの「PARTICLES (個別FX)」セクションを行生成
+function buildFxSettings(){
+  const wrap=document.getElementById('sec-fx');
+  if(!wrap||wrap.dataset.built)return;
+  wrap.dataset.built='1';
+  FX_DEFS.forEach(([k,label])=>{
+    const row=document.createElement('div');
+    row.className='settings-row';
+    row.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.15rem 0;';
+    const lab=document.createElement('label');
+    lab.textContent=label;
+    lab.style.cssText='flex:1;font-size:0.68rem;color:rgba(255,255,255,0.75);text-align:left;';
+    const sel=document.createElement('select');
+    sel.id='fx-'+k;
+    sel.onchange=()=>updateSetting('fx_'+k,sel.value);
+    [['0','OFF'],['0.5','×0.5'],['0.75','×0.75'],['1','×1'],['1.5','×1.5'],['2','×2']].forEach(([v,t])=>{
+      const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o);
+    });
+    row.appendChild(lab);row.appendChild(sel);
+    wrap.appendChild(row);
+  });
+}
+function syncFxSettings(){
+  buildFxSettings();
+  FX_DEFS.forEach(([k])=>{
+    const el=document.getElementById('fx-'+k);
+    if(el)el.value=String(fxVal(k));
+  });
+}
 const KEY_BINDING_ACTIONS=[
   {id:'left',label:'LEFT'},{id:'right',label:'RIGHT'},
   {id:'rotateCW',label:'ROTATE CW'},{id:'rotateCCW',label:'ROTATE CCW'},{id:'rotate180',label:'ROTATE 180'},
@@ -38,6 +114,7 @@ function applySavedSettings(saved){
       Object.assign(base,obj);
       if(obj.qpDepthBg!==undefined)base.qpDepthBg=(obj.qpDepthBg===true||obj.qpDepthBg==='on');
       if(sk&&typeof sk==='object')base.keys={...base.keys,...sk};
+      if(saved.fx&&typeof saved.fx==='object')base.fx={...base.fx,...saved.fx};
       if(sd&&sd.cross&&sd.shift&&sd.z){
         base.dpad={
           cross:{...base.dpad.cross,...sd.cross},
@@ -119,7 +196,17 @@ function saveSettings(){
   try{localStorage.setItem(_settingsStorageKey(name),JSON.stringify(settings));}catch(e){}
   try{if(typeof socket!=='undefined'&&socket)socket.emit('save_user_settings',{name,settings});}catch(e){}
 }
-function _keyCodes(){return Object.values(settings.keys||DEFAULT_SETTINGS.keys);}
+let _keyActionMap=null,_keyActionMapRef=null;
+function _getKeyActionMap(){
+  const cur=(settings&&settings.keys)||DEFAULT_SETTINGS.keys;
+  if(_keyActionMapRef!==cur){
+    _keyActionMap={};
+    for(const a in cur){if(cur[a])_keyActionMap[cur[a]]=a;}
+    _keyActionMapRef=cur;
+  }
+  return _keyActionMap;
+}
+function _keyCodes(){return Object.keys(_getKeyActionMap());}
 function _kb(action){return (settings.keys&&settings.keys[action])||DEFAULT_SETTINGS.keys[action];}
 function _isKey(e,action){return e.code===_kb(action);}
 function keyCodeLabel(code){
@@ -163,6 +250,7 @@ function updateSetting(key,val){
   else if(key==='overlayOpacity'){settings.overlayOpacity=parseInt(val);document.getElementById('overlay-opacity-val').textContent=val+'%';}
   else if(key==='quality'){settings.quality=val;document.getElementById('quality-val').textContent=val==='minimum'?'MINIMUM':val==='ultra'?'ULTRA':val.toUpperCase();}
   else if(key==='particles')settings.particles=val;
+  else if(key==='particleAmount'){settings.particleAmount=parseInt(val);document.getElementById('particle-amount-val').textContent=val+'%';}
   else if(key==='shake')settings.shake=val;
   else if(key==='shakeIntensity'){settings.shakeIntensity=parseInt(val);document.getElementById('shake-intensity-val').textContent=val+'%';}
   else if(key==='shakeSpeed'){settings.shakeSpeed=parseInt(val);document.getElementById('shake-speed-val').textContent=val+'%';}
@@ -183,12 +271,29 @@ function updateSetting(key,val){
   else if(key==='maxFPS'){settings.maxFPS=parseInt(val);document.getElementById('maxfps-val').textContent=val+'fps';if(gameApp&&gameApp.ticker)gameApp.ticker.maxFPS=parseInt(val);PIXI.Ticker.shared.maxFPS=parseInt(val);}
   else if(key==='errorBanner')settings.errorBanner=val;
   else if(key==='qpDepthBg')settings.qpDepthBg=(val===true||val==='on');
+  else if(key==='bloom')settings.bloom=val;
+  else if(key==='optBoardDraw')settings.optBoardDraw=(val===true||val==='on');
+  else if(key==='optNextHold')settings.optNextHold=(val===true||val==='on');
+  else if(key==='optOpponentHalf')settings.optOpponentHalf=(val===true||val==='on');
+  else if(key==='qpBgBots')settings.qpBgBots=(val===true||val==='on');
+  else if(key==='optLiveHalf')settings.optLiveHalf=(val===true||val==='on');
+  else if(key==='optBloomHalf')settings.optBloomHalf=(val===true||val==='on');
+  else if(key==='optStarSprites')settings.optStarSprites=(val===true||val==='on');
+  else if(key&&key.startsWith&&key.startsWith('fx_')){settings.fx=settings.fx||{};settings.fx[key.slice(3)]=parseFloat(val)||0;}
   else if(key==='dpad'){if(val.part){settings.dpad[val.part]={...settings.dpad[val.part],...val.data};}else{settings.dpad={...settings.dpad,...val};}applyDpadLayout();}
   else if(key==='uiLayout'){settings.uiLayout={...settings.uiLayout,...val};applyUiLayout();}
   else if(key==='keys'){settings.keys={...settings.keys,...val};applySettingsToUI();}
   saveSettings();
 }
-function toggleSettings(){document.getElementById('settings-modal').classList.toggle('open');}
+function toggleSettings(){
+  const m=document.getElementById('settings-modal');
+  m.classList.toggle('open');
+  // 開いた時は全セクションを閉じた状態にする
+  if(m.classList.contains('open')){
+    document.querySelectorAll('.settings-sec').forEach(sec=>{sec.style.display='none';});
+    document.querySelectorAll('.settings-sec-head').forEach(h=>{h.textContent='▶ '+h.textContent.replace(/^[▶▼]\s*/,'');});
+  }
+}
 function toggleSettingsSection(id){
   const wrap=document.getElementById(id);
   if(!wrap)return;
@@ -450,7 +555,7 @@ function submitNameModal(){
 }
 
 // ─── Offline Solo Mode ──────────────────────────────────────
-function startSoloOffline(){
+async function startSoloOffline(){
   const inp=document.getElementById('name-modal-input');
   const name=inp.value.trim()||'PLAYER';
   myName=name;
@@ -478,7 +583,7 @@ function startSoloOffline(){
   roomPlayers=[{id:'offline',name,isBot:false}];
   roomSettings={gravityBase:1000,gravityDec:80,gravityMin:50,lockDelay:500,multiplierDelayMin:1.6,multiplierIntervalSec:1,multiplierRate:0.03};
 
-  showCountdown(bagSeed,()=>{
+  await showCountdown(bagSeed,()=>{
     if(myGameMode==='puyo') initPuyoGame(roomPlayers,bagSeed);
     else initGame(roomPlayers,bagSeed);
   });
@@ -581,7 +686,7 @@ function backToLobby(){
 // ---- Mutation Mode ----
 let mutationMode=false;
 let mutationSeed=0;
-let roomSettings={mutationRate:60,gravityBase:1000,gravityDec:80,gravityMin:50,lockDelay:500,garbageMultiplier:2,puyoLookahead:2,multiplierDelayMin:1.6,multiplierIntervalSec:1,multiplierRate:0.03,targetMode:'random',expertMode:false};
+let roomSettings={mutationRate:60,gravityBase:1000,gravityDec:80,gravityMin:50,lockDelay:500,garbageMultiplier:5,puyoLookahead:2,multiplierDelayMin:1.6,multiplierIntervalSec:1,multiplierRate:0.03,targetMode:'random',expertMode:false};
 
 function toggleMutation(enabled){
   if(!isHost)return;
@@ -1075,23 +1180,27 @@ function setPlayerModToggle(mod, enabled){
   setPlayerMods(next);
 }
 
+// ── MOD: Exile ── 設置したブロックとゴミが見えなくなる（ゴミの上3段は見える）
+const _exileVisibleGarbageRows=3;
 const MOD_DESCRIPTIONS = {
   none: '',
   doubleGarbage: '受けるゴミが2倍になる（受信側×2）',
   allspin: 'MINI→TSPIN + 連続同種消除で耐久ゴミ出現',
-  warlock: 'スピン消去なしで2行送信+その瞬間にB2B+1、連続同数消去で耐久ゴミ4段、B2Bボーナス2、受けるゴミは穴バラバラ・半減・3秒準備、送る攻撃もB2B解除時以外は半減、重力がレベルで増えない',
+  warlock: 'スピン消去なしで2行送信+その瞬間にB2B+1、連続同数消去で耐久ゴミ4段、B2Bボーナス2、受けるゴミは穴バラバラ・半減・3秒準備、重力がレベルで増えない',
   laststand: '受けるゴミ3倍・10秒ためて一括投入（穴は1列に揃える）。7秒時点で10ライン以上は「!」で再構成(4+4+余り)、20以上は「!!」でさらに遅延。次のゴミの穴を盤面下に矢印で表示(2つ先まで)。開始時に永久ゴミ6段が出現',
   badhole: '受ける攻撃半減・一度に最大2段・穴4~6個・出現2秒遅延・ゴミ消去で白枠(次の消去の攻撃2倍)・盤面のゴミ行が3行未満になると0.5秒ごとに補充',
   backfire: 'QP専用: 送った火力の100%が自分へ戻る（B2B減衰なし・相手への送信量は維持）',
+  blazing: '自分の攻撃が2倍でキューに入る。相殺されてもラインは送られ、mも上がる',
   tower: '永久ゴミ段数=10-レベル(最初10ライン、常に最下段)。レベルは攻撃したミノライン分で上昇、時間経過で減少(0.02/0.1秒)。受けるゴミ量×(Lv+5)/10',
   helmet: '受けるゴミは横に連続した2穴。NEXTに30%の確率で偽のミノが表示され、盤面出現時に本物へ変化。各ミノに30%の確率で1〜3回連続して出る',
-  rock: '受けるゴミは全て穴なし(藍→紺のグラデーション)。盤面にゴミが残る間は攻撃が吸収され、その分の穴なしゴミが消える(消費=攻撃値/2+1)。全消去時のみ本来の攻撃を送信',
+  rock: '受けるゴミ(通常の穴ありゴミ)は即盤面に出現。一度に最大10ライン、10以上は3秒後に余りを出現。相殺は発生しない',
   rebound: '送った攻撃の半分が即座に自分の盤面下へゴミとして返る。穴位置は前回の穴を引き継ぎ(初回はランダム)',
   messiness: '受けるゴミの穴が乱雑(アナバラ。1行に1個の穴がバラバラ)。出現まで3秒かかる',
   gravity: '1ブロック置くごとに落下速度が1.1倍になる',
   magic: 'ラインを消すたびに、盤面上のゴミラインの穴位置がランダムに変わる。RENボーナスは(ren-1)になる',
   dice: 'ラインを消すたびに1.15秒間のエフェクトが入り操作が硬直する。穴がすごくバラバラ。開始時に10ライン分（各行7穴）のゴミがキューに入る',
   freefall: '1ピース置くごとに落下速度が1.5倍になる（上限なし）。50m上がるごとに-10ms、最低0.3秒',
+  exile: '設置したブロックとゴミが見えなくなる（ゴミの上3段のみ表示）',
   snow: '4×4の盤面で開始。ラインを10送るごとに縦と横が交互に+1され、最大20×20まで広がる',
   end: '受けるゴミの量が半分になる代わりに、穴だけのゴミ（全マス空白）が出現して盤面全体がせり上がる。準備完了まで3秒',
   block: '受けるゴミは3秒の準備時間の後、アニメーションなしで一度にせり上がる（警告なし）'
@@ -1348,9 +1457,11 @@ let _qpStarSpeedTgt=0.05;
 let qpStarDrop=0;
 let _qpSteamBoost=0;                      // ライン消去で湯気が一瞬湧く量
 let _qpLastLocalClearMs=0;
+let _qpLastLocalGainMs=0; // ローカルで+Nポップを実際に表示した時刻（サーバー経由の二重表示防止用）
 let _qpSteamColLv=-1,_qpSteamColVal=0x06d6a0;
 // LEADER状態: m100突破で+10m＆10秒間の炎/煙パーティクル（m加速度で強さが変わる）
 let _qpLeaderUntil=0;
+let _qpLeaderStart=0; // 炎の量制御用（最初の1秒だけ通常量）
 let _qpMBounce=0; // 白い数字によるm上昇で跳ねるエネルギー
 // ── quickplay drop mode ──────────────────────────────────────────
 // サーバー計算の「高度→降下速度」をクライアントで補間し、背景（星・湯気）の流れに使う。
@@ -1358,7 +1469,11 @@ let _qpMBounce=0; // 白い数字によるm上昇で跳ねるエネルギー
 // ※定数は server/server.js の QP_DROP_FALL_RATE_PER_M と同値に保つこと
 const _QPDROP_FALL_EVERY=100;      // HUDゲージ用（旧: 段の区切り。降下式は連続式になった）
 const _QPDROP_FALL_A=0.5;          // 背景フローの正規化基準
-const _QPDROP_FALL_RATE_PER_M=0.6/160; // 1秒あたりの降下量 = (現在のm/160)*0.6
+// 1秒あたりの降下量 = 0.5 + INT(m/165) * (INT(m/165)+1) / 20
+function qpDropFallRateNew(alt){
+  const n=Math.floor(Math.max(0,alt||0)/165);
+  return 0.5+n*(n+1)/20;
+}
 const _QPDROP_FALL_REF=6.0;        // HUDゲージのスケール基準（=1000mの降下速度）
 let _qpDropMode=false;             // 部屋設定 dropMode の鏡像
 let _qpMyAlt=0;                    // 自分の高度 m（drop mode では毎日下がる）
@@ -1368,10 +1483,9 @@ let _qpReplayFlow=null;            // リプレイ再生中: 記録mから算出
 let _qpFlowDir=-1;                 // 背景が最後に流れた方向（-1=上向き/降下中, +1=下向き/上昇中）。0近傍の反転時のちらつきを抑える
 let _qpStarFlow=0;                 // 星・湯気の流れを滑らかにする符号付き平滑値（+で下方向。反転時に急に切り替わらない）
 let _qpDropSrvM=null;              // 直近に受け取ったサーバー権威のm。上昇判定はローカル補間値でなくこれと比較する（降下中の誤発火防止）
-// 高度から降下速度(m/s)を求める: (現在のm / 160) * 0.6
+// 高度から降下速度(m/s)を求める: 0.5 + INT(m/165) * (INT(m/165)+1) / 20
 function _qpDropFall(alt){
-  const a=Math.max(0,alt||0);
-  return a * _QPDROP_FALL_RATE_PER_M;
+  return qpDropFallRateNew(alt);
 }
 function _qpDropSetMode(on, alt){
   const was=_qpDropMode;
@@ -1415,12 +1529,23 @@ function _qpDropAltNow(){
 //   降下: 0m -1.00 / 100m -1.20 / 1000m -12.0
 //   上昇: +br/0.5（br=0.25×climb level なので level1 で +0.50）
 // 星と湯気の双方が速度と方向をこれから直接読む
+// 実際のm変化速度(m/s・符号付き: 正=上昇)を平滑化して返す
+let _qpMVel=0,_qpMVelPrev=0,_qpMVelLast=0;
+function _qpMVelUpdate(dt){
+  const m=qpMyDisplayM; // 表示中のm（補間値）の動きに合わせる
+  const now=performance.now();
+  const dts=Math.min(0.2,Math.max(0.001,(now-(_qpMVelLast||now))/1000));
+  _qpMVelLast=now;
+  const inst=Math.max(-10,Math.min(10,(m-_qpMVelPrev)/dts)); // 急激なジャンプも±10m/sにクランプ
+  _qpMVelPrev=m;
+  _qpMVel+=(inst-_qpMVel)*(1-Math.exp(-dts*1000/180));
+  return _qpMVel;
+}
 function _qpDropFlowStep(){
   if(_qpReplayFlow!==null)return _qpReplayFlow;   // リプレイ: 記録mから算出したflowを優先
   if(!_qpDropMode)return 0;
-  if(performance.now()<_qpDropRiseUntil) return _qpDropBaseRise()/_QPDROP_FALL_A;
-  const fall=_qpDropFall(_qpDropAltNow());
-  return -fall/_QPDROP_FALL_A;
+  // 実際のm変化速度に比例（上がる速さ・下がる速さの両方を反映）
+  return _qpMVelUpdate(16)/_QPDROP_FALL_A;
 }
 // クイックプレイ: botごとの背景の横位置をセッション中固定（試合をまたいでもワープしない）
 const _qpBotXMap={};
@@ -1456,8 +1581,11 @@ function qpGarbageReady(ms, fromPuyo, lines){
     return 0;
   }
   if(!quickPlayMode)return ms;
-  if((roomSettings&&roomSettings.expertMode)||_qpDropMode)return 2000;
-  return 3000;
+  // 1m→1650mで線形に短くなる: 通常QP 3秒→2秒 / drop・expert 2秒→1秒（1650m以降は下限）
+  const _m=(typeof qpMyLastServerM==='number'&&qpMyLastServerM>0)?qpMyLastServerM:1;
+  const _t=Math.max(0,Math.min(1,(_m-1)/1649));
+  if((roomSettings&&roomSettings.expertMode)||_qpDropMode) return Math.round(2000-1000*_t);
+  return Math.round(3000-1000*_t);
 }
 
 // duo設定UIはクイックプレイ専用（ホストのみ表示）。通常ルームでは一切表示・反映しない
@@ -1507,11 +1635,14 @@ function qpSyncDuoPanel(show){
   if(wrap)wrap.style.display=vis?'flex':'none';
   const iw=document.getElementById('qp-invite-wrap');
   if(iw)iw.style.display=vis?'flex':'none';
+  const mw=document.getElementById('qp-mrank-wrap');
+  if(mw)mw.style.display=quickPlayMode?'flex':'none';
   // 4WIDE 選択はホストだけ変更できる（通常の待室と同じ扱い）
   const wwrap=document.getElementById('qp-width-wrap');
   if(wwrap)wwrap.style.display=vis?'flex':'none';
   const fw=document.getElementById('qp-fourwide-toggle');
   if(fw){fw.checked=!!(roomSettings&&roomSettings.fourWideMode);fw.disabled=!vis;}
+    fw.addEventListener('change',()=>{ if(!quickPlayMode||!isHost)return; const val=fw.checked; roomSettings.fourWideMode=val; socket.emit('set_room_settings',{fourWideMode:val}); });
   const dw=document.getElementById('qp-drop-wrap');
   if(dw)dw.style.display=vis?'flex':'none';
   const dtg=document.getElementById('qp-drop-toggle');
@@ -1670,16 +1801,27 @@ function qpCottonTextureMake(){
     g.addColorStop(0,'rgba(255,255,255,'+a+')');
     g.addColorStop(0.55,'rgba(250,250,255,'+(a*0.55)+')');
     g.addColorStop(1,'rgba(255,255,255,0)');
-    ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();
+    // 円ではなく崩した多角形で荒い輪郭に（以前より一段荒く）
+    ctx.fillStyle=g;
+    ctx.beginPath();
+    const pts=7;
+    const ph=Math.random()*Math.PI*2;
+    for(let k=0;k<=pts;k++){
+      const ang=(k/pts)*Math.PI*2;
+      const rr=r*(0.55+0.8*Math.sin(ang*3+ph)*(0.5+Math.random()*0.7));
+      const px=x+Math.cos(ang)*rr, py=y+Math.sin(ang)*rr;
+      if(k===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);
+    }
+    ctx.closePath();ctx.fill();
   };
-  // 数個の柔らかい塊を重ねて綿の塊に
-  const n=4;
+  // 数個の崩れた塊を重ねて荒い綿の塊に
+  const n=5;
   for(let i=0;i<n;i++){
     const ang=(i/n)*Math.PI*2+Math.random();
-    const rr=S*0.16*(0.6+Math.random()*0.5);
-    blob(S/2+Math.cos(ang)*rr, S/2+Math.sin(ang)*rr*0.8, S*(0.22+Math.random()*0.14), 0.16+Math.random()*0.08);
+    const rr=S*0.17*(0.5+Math.random()*0.6);
+    blob(S/2+Math.cos(ang)*rr, S/2+Math.sin(ang)*rr*0.8, S*(0.16+Math.random()*0.22), 0.13+Math.random()*0.09);
   }
-  blob(S/2,S/2,S*0.3,0.2);
+  blob(S/2,S/2,S*0.32,0.17);
   try{ return PIXI.Texture.from(cv); }catch(e){ return PIXI.Texture.WHITE; }
 }
 function qpFineGrainTextureMake(){
@@ -1704,19 +1846,27 @@ function qpFineGrainTextureMake(){
 }
 // QP背景の星・湯気を生成する（GameRenderer._qpMakeSteamTexture と同一）
 function qpSteamTextureMake(){
-  const S=48;
+  // 64pxキャンバス（スケール1.1〜2倍=拡大方向のみでぼやけない）。
+  // 粒: 0.5〜1.2pxの細かい歪んだ多角形。散布も腕状に崩して円形に見えないようにする
+  const S=64;
   const cv=document.createElement('canvas');cv.width=S;cv.height=S;
   const ctx=cv.getContext('2d');
   ctx.clearRect(0,0,S,S);
-  const count=settings.quality==='minimum'?260:420;
+  const ph1=Math.random()*Math.PI*2, ph2=Math.random()*Math.PI*2;
+  const count=settings.quality==='minimum'?500:1100;
   for(let i=0;i<count;i++){
     const ang=Math.random()*Math.PI*2;
-    const r=Math.pow(Math.random(),0.6)*S*0.44;
+    const wob=1+0.34*Math.sin(ang*3+ph1)+0.18*Math.sin(ang*5+ph2)+0.1*Math.sin(ang*8+ph2);
+    const r=Math.pow(Math.random(),0.55)*S*0.46*wob;
     const x=S/2+Math.cos(ang)*r, y=S/2+Math.sin(ang)*r;
-    const rad=0.22+Math.random()*0.4;
-    ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);
-    ctx.fillStyle=`rgba(255,255,255,${(0.35+Math.random()*0.65).toFixed(2)})`;
-    ctx.fill();
+    const w=0.5+Math.random()*0.7;
+    ctx.save();
+    ctx.translate(x,y);ctx.rotate(Math.random()*Math.PI);
+    ctx.fillStyle=`rgba(255,255,255,${(0.5+Math.random()*0.45).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.moveTo(-w/2,-w*0.3);ctx.lineTo(w*0.4,-w/2);ctx.lineTo(w/2,w*0.35);ctx.lineTo(-w*0.35,w/2);
+    ctx.closePath();ctx.fill();
+    ctx.restore();
   }
   try{ return PIXI.Texture.from(cv); }catch(e){ return PIXI.Texture.WHITE; }
 }
@@ -1926,16 +2076,12 @@ function qpBgImagesInit(host){
       if(tex&&!sp.destroyed){sp.texture=tex;sp._qpHasTex=true;}
     });
     // 各スプライトは ./background/N.webp に対応する ./depth/N.png を深度マップとして使う
+    // 設定がオフの間はロードしない（オンにした時点で遅延ロード）
     const filter=qpGetDepthFilter(null);
-    sp.filters=[filter];
+    sp.filters=[];
     if(!host._qpBgDepthFilters)host._qpBgDepthFilters=[];
-    host._qpBgDepthFilters[i-1]=filter;
-    qpBgDepth(i).then(dtex=>{
-      if(dtex&&!sp.destroyed){
-        filter.uniforms.uDepthSampler=dtex;
-        console.log('[QP BG] depth filter ready for background/'+i+'.webp');
-      }
-    });
+    host._qpBgDepthFilters[i-1]={filter,loaded:false,strip:i};
+    sp._qpDepthOn=false;
   }
   layer.alpha=0;
 }
@@ -1958,12 +2104,28 @@ function qpBgImagesUpdate(host, renderer){
     const top=dy-map.camY, bottom=top+map.imgH;
     const onScreen=(bottom>0&&top<(host.H||0));
     sp.visible=!!sp._qpHasTex&&onScreen;
-    const f=filters[i];
-    if(!f)continue;
-    // 深度背景は設定でオンのときのみ有効（デフォルトオフ）
+    const fEntry=filters[i];
+    if(!fEntry)continue;
+    // 深度背景は設定でオンのときのみ有効（デフォルトオフ）。オン時に遅延ロード
     const wantDepth=!!settings.qpDepthBg;
+    const f=fEntry.filter||fEntry;
     const hasDepth=!!(sp.filters&&sp.filters.length);
-    if(wantDepth!==hasDepth)sp.filters=wantDepth?[f]:null;
+    if(wantDepth&&!hasDepth&&sp._qpHasTex){
+      if(!fEntry.loaded&&!fEntry.loading){
+        fEntry.loading=true;
+        qpBgDepth(fEntry.strip||i).then(dtex=>{
+          if(dtex&&!sp.destroyed){
+            f.uniforms.uDepthSampler=dtex;
+            fEntry.loaded=true;
+            console.log('[QP BG] depth filter ready for background/'+(fEntry.strip||i)+'.webp');
+          }
+        });
+      }
+      if(fEntry.loaded)sp.filters=[f];
+      else sp.filters=[f]; // ロード中も中性深度で有効化
+    }else if(!wantDepth&&hasDepth){
+      sp.filters=null;
+    }
     if(!wantDepth)continue;
     // フィルタ領域（可視部分）のローカルv範囲
     const v0=Math.max(0,map.camY-dy);
@@ -2004,6 +2166,46 @@ function qpBgStarsInit(host){
   host._qpSteamPool=[];
   host._qpRiseAcc=0;
 }
+// ── 白い薄い綿が上から降ってくる（全高度帯で表示・加速度の影響を受ける）──
+// optStarSprites の有無に関係なく呼ばれるよう独立関数化
+function qpCottonUpdateFor(host,dt,move){
+  if(!host._qpCottonTex){ host._qpCottonTex=qpCottonTextureMake(); host._qpCottonParticles=[]; host._qpCottonPool=[]; host._qpCottonAcc=0; }
+  const _fxC=fxVal('cotton');
+  if(_fxC<=0){host._qpCottonAcc=0;}
+  else host._qpCottonAcc+=dt*_fxC;
+  const COTTON_SPAWN=Math.floor(160/1.5); // 量はさらに半分（間隔を2倍に）
+  while(host._qpCottonAcc>COTTON_SPAWN){
+    host._qpCottonAcc-=COTTON_SPAWN;
+    if(host._qpCottonParticles.length>48)break;
+    let sp=host._qpCottonPool&&host._qpCottonPool.pop();
+    if(!sp){ sp=new PIXI.Sprite(host._qpCottonTex); sp.anchor.set(0.5); }
+    sp.visible=true;
+    host.bgLayer.addChild(sp);
+    host._qpCottonParticles.push({
+      sp,x:Math.random()*host.W,y:-70-Math.random()*60,
+      spd:22+Math.random()*34,
+      drift:(Math.random()*2-1)*0.05, // 荒めの横揺れ
+      base:120+Math.random()*160, // 綿のサイズ2倍
+      rot:(Math.random()*2-1)*0.9,
+      rotV:(Math.random()*2-1)*0.0012,
+      wob:Math.random()*Math.PI*2,
+      a:0.10+Math.random()*0.09 // 薄め
+    });
+  }
+  const parts=host._qpCottonParticles;
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];
+    // 自身の落下速度＋背景の流れ（クライム速度＝加速度の影響）
+    p.y+=(p.spd)*(dt/1000)+move*2.75; // 加速度の影響5倍
+    p.wob+=dt*0.005;
+    p.x+=p.drift*dt+Math.sin(p.wob)*0.05*dt*0.06;
+    p.rot+=p.rotV*dt;
+    if(p.y>host.H+90){ p.sp.visible=false; if(host._qpCottonPool)host._qpCottonPool.push(p.sp); parts.splice(i,1); continue; }
+    p.sp.x=p.x;p.sp.y=p.y;p.sp.rotation=p.rot;
+    p.sp.alpha=p.a; // starAlphaに連動させず全高度帯で表示
+    p.sp.scale.set(p.base/128);
+  }
+}
 // プレイ中の背景の星（クライム速度に応じて流れる）GameRenderer._qpBgStarsUpdate と同一
 function qpBgStarsUpdateFor(host,dt,renderer){
   const bgmap=qpBgImagesUpdate(host,renderer);
@@ -2011,12 +2213,52 @@ function qpBgStarsUpdateFor(host,dt,renderer){
   g.clear();
   const starAlpha=bgmap?bgmap.starAlpha:1;
   const stars=host._qpBgStars||[];
+  // 軽量化(optStarSprites): 星を個別スプライトで描画（Graphics毎フレーム再描画を回避）。エラー時は自動で旧方式へ
+  if(settings.optStarSprites){ try{
+    if(!host._qpStarSprites){
+      host._qpStarSprites=[];
+      const _starTex=fxTexture('circle');
+      for(const st of stars){
+        const sp=new PIXI.Sprite(_starTex);
+        sp.anchor.set(0.5);
+        sp.tint=st.col;
+        const _ss=Math.max(0.4,st.s);sp.width=_ss*2;sp.height=_ss*2;
+        host.bgLayer.addChild(sp);
+        host._qpStarSprites.push(sp);
+      }
+    }
+    if(host._qpBgStarsG&&!host._qpStarsGCleared){host._qpBgStarsG.clear();host._qpStarsGCleared=true;} // 旧Graphicsの残像を消す（初回のみ）
+    for(let i=0;i<stars.length;i++){
+      const st=stars[i],sp=host._qpStarSprites[i];
+      if(!sp)continue;
+      const a=(Math.max(0.08,0.3+0.3*Math.sin(st.tw)+0.2*st.z)*starAlpha)*fxVal('stars');
+      sp.x=st.x;sp.y=st.y;sp.alpha=Math.max(0,a);
+    }
+    qpStarSpeed+=(_qpStarSpeedTgt-qpStarSpeed)*(1-Math.exp(-dt/160));
+    const flow2=_qpDropFlowStep();
+    const dropOn2=_qpDropMode;
+    _qpStarFlow+=((dropOn2?flow2:0)-_qpStarFlow)*(1-Math.exp(-dt/200));
+    const vel2=dropOn2?(15*_qpStarFlow):(3+qpStarSpeed*65); // スプライト側も本体と同じ速度式（TDZ修正）
+    const move2=vel2*(dt/1000);
+    for(const s2 of stars){
+      s2.y+=move2*s2.z + qpStarDrop*(dt/1000);
+      if(vel2<0){ if(s2.y<-4){s2.y=host.H+4;s2.x=Math.random()*host.W;} }
+      else if(vel2>0&&s2.y>host.H+4){s2.y=-4;s2.x=Math.random()*host.W;}
+      s2.tw+=dt*0.0018;
+    }
+    if(stars.length)qpStarDrop*=Math.exp(-dt/4000);
+    // 白い綿は星スプライト方式でも更新する（旧実装ではここでreturnして描画されていなかった）
+    qpCottonUpdateFor(host,dt,move2);
+    qpLeaderFxUpdateFor(host,dt);
+    return bgmap;
+    }catch(e){ console.error('[STARS]', e&&(e.stack||e.message||e)); settings.optStarSprites=false; if(host._qpStarSprites)host._qpStarSprites.forEach(s2=>{try{s2.visible=false;}catch(e2){}}); host._qpStarSprites=null; }
+  }
   qpStarSpeed+=(_qpStarSpeedTgt-qpStarSpeed)*(1-Math.exp(-dt/160));
   const flow=_qpDropFlowStep();
   const dropOn=_qpDropMode;
   // 流れを符号付きで平滑化（+で下方向）。drop mode の上昇⇔降下の反転をなめらかにする
   _qpStarFlow+=((dropOn?flow:0)-_qpStarFlow)*(1-Math.exp(-dt/200));
-  const vel=dropOn?(90*_qpStarFlow):(3+qpStarSpeed*65); // 星はさらに奥（ゆっくり・小さい）
+  const vel=dropOn?(15*_qpStarFlow):(3+qpStarSpeed*65); // 星はm加速度に合わせた流れ
   const move=vel*(dt/1000);
   const bw=_qpMainBW(host), bh=_qpMainBH(host);
   const cx=_qpMainCenterX(host);
@@ -2027,8 +2269,8 @@ function qpBgStarsUpdateFor(host,dt,renderer){
     else if(vel>0&&s.y>host.H+4){s.y=-4;s.x=Math.random()*host.W;}
     s.tw+=dt*0.0018;
     if(starAlpha>0.01){
-      const a=Math.max(0.08,0.3+0.3*Math.sin(s.tw)+0.2*s.z)*starAlpha;
-      g.beginFill(s.col,a);g.drawCircle(s.x,s.y,Math.max(0.4,s.s));g.endFill();
+      const a=(Math.max(0.08,0.3+0.3*Math.sin(s.tw)+0.2*s.z)*starAlpha)*fxVal('stars');
+      if(a>0.005){g.beginFill(s.col,a);g.drawCircle(s.x,s.y,Math.max(0.4,s.s));g.endFill();}
     }
   }
   if(stars.length)qpStarDrop*=Math.exp(-dt/4000);
@@ -2037,47 +2279,8 @@ function qpBgStarsUpdateFor(host,dt,renderer){
     g.drawRect(cx-bw/2-20,below-2,bw+40,4);
     g.endFill();
   }
-  // ── 1650m超（星ゾーン）: 白い薄い綿が上から降ってくる（加速度の影響を受ける） ──
-  const cottonM=(typeof qpMyDisplayM==='number')?qpMyDisplayM:(qpMyLastServerM||0);
-  const cottonOn=cottonM>=QP_BG_TOP_M;
-  if(cottonOn||host._qpCottonParticles&&host._qpCottonParticles.length){
-    if(!host._qpCottonTex){ host._qpCottonTex=qpCottonTextureMake(); host._qpCottonParticles=[]; host._qpCottonAcc=0; }
-    if(cottonOn){
-      host._qpCottonAcc+=dt;
-      const COTTON_SPAWN=80; // 綿は2倍の数で継続的に降る
-      while(host._qpCottonAcc>COTTON_SPAWN){
-        host._qpCottonAcc-=COTTON_SPAWN;
-        if(host._qpCottonParticles.length>120)break;
-        let sp=host._qpCottonPool&&host._qpCottonPool.pop();
-        if(!sp){ sp=new PIXI.Sprite(host._qpCottonTex); sp.anchor.set(0.5); }
-        sp.visible=true;
-        host.bgLayer.addChild(sp);
-        host._qpCottonParticles.push({
-          sp,x:Math.random()*host.W,y:-70-Math.random()*60,
-          spd:22+Math.random()*34,
-          drift:(Math.random()*2-1)*0.05, // 荒めの横揺れ
-          base:120+Math.random()*160, // 綿のサイズ2倍
-          rot:(Math.random()*2-1)*0.9,
-          rotV:(Math.random()*2-1)*0.0012,
-          wob:Math.random()*Math.PI*2,
-          a:0.16+Math.random()*0.14
-        });
-      }
-    }
-    const parts=host._qpCottonParticles;
-    for(let i=parts.length-1;i>=0;i--){
-      const p=parts[i];
-      // 自身の落下速度＋背景の流れ（クライム速度＝加速度の影響）
-      p.y+=(p.spd)*(dt/1000)+move*2.75; // 加速度の影響5倍
-      p.wob+=dt*0.005;
-      p.x+=p.drift*dt+Math.sin(p.wob)*0.05*dt*0.06;
-      p.rot+=p.rotV*dt;
-      if(p.y>host.H+90){ p.sp.visible=false; if(host._qpCottonPool)host._qpCottonPool.push(p.sp); parts.splice(i,1); continue; }
-      p.sp.x=p.x;p.sp.y=p.y;p.sp.rotation=p.rot;
-      p.sp.alpha=p.a*starAlpha;
-      p.sp.scale.set(p.base/128);
-    }
-  }
+  // ── 白い薄い綿が上から降ってくる（全高度帯で表示・加速度の影響を受ける） ──
+  qpCottonUpdateFor(host,dt,move);
 }
 function qpRecycleSteamFor(host,p){
   try{ if(p.sp&&p.sp.parent)p.sp.parent.removeChild(p.sp); }catch(e){}
@@ -2097,7 +2300,8 @@ function qpRiseUpdateFor(host,dt){
   // 湯気も背景（星）と同じ向きへ流す: 降下(flow<0)→上へ, 上昇(flow>0)/通常→下へ
   const sflow=dropOn?_qpStarFlow:0;
   const dir=dropOn?(sflow>0.02?1:(sflow<-0.02?-1:_qpFlowDir)):1;
-  const cs=Math.min(1, dropOn?Math.abs(sflow):(Math.max(0,qpStarSpeed||0)));
+  // 湯気の強さはクライム速度(レベル)と白い数字(クリアゲインのブースト)で決める
+  const cs=Math.min(1, 0.25+Math.min(0.45,(_qpSteamBoost||0)*0.35)+Math.min(0.3,((typeof qpMyLevel!=='undefined'?qpMyLevel:1)-1)*0.06));
   if(_qpSteamBoost>0.001)_qpSteamBoost*=Math.exp(-dt/900);
   else _qpSteamBoost=0;
   const sb=_qpSteamBoost||0;
@@ -2107,23 +2311,33 @@ function qpRiseUpdateFor(host,dt){
   const col=_qpSteamColVal;
   // 現在の流れが上向き（降下中）か。既存の粒子もこの向きに追従させる
   const rising=dropOn&&dir<0;
-  const upSpeed=0.12+cs*0.45;
+  const upSpeed=0.12+cs*1.35; // climb speedの影響3倍
   if(host._qpRiseAcc>spawnMs){
     host._qpRiseAcc=0;
+    if(fxRate()<=0){host._qpRiseAcc=0;}
     const baseN=2;
+    const _fxSt=fxVal('steam');
+    if(_fxSt<=0){host._qpRiseAcc=0;}
+    else{
     // climb speed が速いほど一度に湧く量も増やす（最小速度では 0.4秒に2個ほど）
-    const n=baseN+2+Math.round(cs*(settings.quality==='minimum'?10:20));
-    for(let k=0;k<n;k++){
+    // 発生量は従来の1/2
+    const n=Math.round((baseN+2+Math.round(cs*(settings.quality==='minimum'?10:20)))*fxRate()*Math.min(1.5,_fxSt)*1.5); // 発生量1.5倍
+    // 湯気の同時数キャップ（超過分は生成をスキップ）
+    const room=Math.max(0,64-(host._qpRiseParticles?host._qpRiseParticles.length:0));
+    const n2=Math.min(n,room);
+    for(let k=0;k<n2;k++){
       let sp=host._qpSteamPool&&host._qpSteamPool.pop();
-      if(!sp){sp=new PIXI.Sprite(host._qpSteamTex);sp.anchor.set(0.5);}
+      if(!sp){sp=new PIXI.Sprite(host._qpSteamTex);sp.anchor.set(0.5);sp.blendMode=PIXI.BLEND_MODES.ADD;}
+      sp.blendMode=PIXI.BLEND_MODES.ADD; // 湯気を少し光らせる
       host.bgLayer.addChild(sp);
-      const spd=(0.06+Math.random()*0.09)*(0.5+cs*1.7)*(1+sb*0.9);
+      const spd=(0.06+Math.random()*0.09)*(0.5+cs*5.1)*(1+sb*0.9); // climb speedの影響3倍
       const jet=0.03+Math.random()*0.04;
       host._qpRiseParticles.push({
         sp,
+        age:0,
         x:cx+(Math.random()*2-1)*halfW*0.95*0.85*1.5,
-        // 盤面の下（下端）から出し、流れの向き（dir: +1=下, -1=上）へ流す
-        y:below+1+Math.random()*6,
+        // 盤面の下（下端）から出し、流れの向き（dir: +1=下, -1=上）へ流す（m表示の位置より20px上）
+        y:below+1+Math.random()*6-20,
         vx:(Math.random()*2-1)*0.03*(0.8+cs*0.6),
         vy:rising?jet:spd*dir,
         downV:spd,
@@ -2132,8 +2346,9 @@ function qpRiseUpdateFor(host,dt){
         life:1,
         rot:Math.random()*Math.PI*2,
         rotV:(Math.random()*2-1)*0.00025,
-        base:32+Math.random()*24
+        base:58+Math.random()*43
       });
+    }
     }
   }
   const parts=host._qpRiseParticles;
@@ -2165,26 +2380,24 @@ function qpRiseUpdateFor(host,dt){
     p.y+=p.vy*dt;
     p.x+=p.vx*dt;
     // m加速度の影響: 登りが速いほど湯気も下に置いていかれる（星・綿と同じ流れ）
-    p.y+=(dropOn?(180*_qpStarFlow):(10+(qpStarSpeed||0)*300))*(dt/1000);
+    p.y+=(dropOn?(15*_qpStarFlow):(10+(qpStarSpeed||0)*300))*(dt/1000); // 湯気もm加速度に合わせる
     if(p.rising){
       // 上昇中は途中で消えず、画面外に出てから消える
       if(p.y<-26||p.y>host.H+26){qpRecycleSteamFor(host,p);parts.splice(i,1);continue;}
     }else{
-      p.life-=dt*0.00055;
-      if(p.life<=0||p.y<-26||p.y>host.H+26){qpRecycleSteamFor(host,p);parts.splice(i,1);continue;}
+      // 画面外に出てから消える（生存時間での消滅はしない）
+      if(p.y<-26||p.y>host.H+26){qpRecycleSteamFor(host,p);parts.splice(i,1);continue;}
     }
+    p.age=(p.age||0)+dt;
     p.rot+=p.rotV*dt;
     p.sp.x=p.x;p.sp.y=p.y;
     p.sp.tint=col;
     let a=p.rising?0.6:Math.min(1,p.life)*0.6;
-    if(p.rising){
-      // 画面上端に近づいたらフェード
-      const fd=Math.min(160,host.H*0.15);
-      if(p.y<fd)a*=Math.max(0,p.y/fd);
-    }
+    a*=Math.min(1,(p.age||0)/140); // 出現時に短いフェードイン
+    // 画面端でのフェードアウトは廃止。画面外に出てから即消える
     p.sp.alpha=a;
     p.sp.rotation=p.rot;
-    p.sp.scale.set(p.base/32);
+    p.sp.scale.set(p.base/64);
   }
   if(parts.length>560){
     // 上昇中の湯気は画面外に出るまで消さない。それ以外の古いものから間引く
@@ -2213,12 +2426,14 @@ function qpLeaderFxUpdateFor(host,dt){
   const cx=_qpMainCenterX(host),bx=cx-bw/2,by=host.mainBY||0,below=by+bh;
   const ccx=bx+bw/2, ccy=by+bh/2;
   // 10秒間はずっと出続ける（基本レート固定・強度半分）
-  const rateMul=2.6;
+  // 最初の1秒のみ通常量、以降は半分の量。個別FX倍率を掛ける（0で放出停止）
+  const _fxL=fxVal('leaderFire');
+  const rateMul=_fxL<=0?0:(((now-(_qpLeaderStart||now))<1000?2.6:1.3)*_fxL);
   host._qpLeaderAcc=(host._qpLeaderAcc||0)+dt*rateMul;
   const SPAWN_MS=14;
   while(active&&host._qpLeaderAcc>SPAWN_MS){
     host._qpLeaderAcc-=SPAWN_MS;
-    if(host._qpLeaderParticles.length>240)break;
+    if(host._qpLeaderParticles.length>96)break;
     // 盤面の枠から四方向へ噴射（下・上・左・右の辺から外向き）
     const side=Math.floor(Math.random()*4);
     let x,y,vx0,vy0;
@@ -2228,7 +2443,8 @@ function qpLeaderFxUpdateFor(host,dt){
     else if(side===2){ x=bx; y=by+Math.random()*bh; vx0=-jet; vy0=(Math.random()*2-1)*0.03; }
     else { x=bx+bw; y=by+Math.random()*bh; vx0=jet; vy0=(Math.random()*2-1)*0.03; }
     let sp=host._qpLeaderPool&&host._qpLeaderPool.pop();
-    if(!sp){ sp=new PIXI.Sprite(host._qpLeaderTex); sp.anchor.set(0.5); }
+    if(!sp){ sp=new PIXI.Sprite(host._qpLeaderTex); sp.anchor.set(0.5); sp.blendMode=PIXI.BLEND_MODES.ADD; }
+    sp.blendMode=PIXI.BLEND_MODES.ADD; // 炎を少し光らせる
     sp.visible=true; // プール再利用時は必ず可視化（初回以降も放出され続ける）
     host.bgLayer.addChild(sp);
     host._qpLeaderParticles.push({
@@ -2256,7 +2472,7 @@ function qpLeaderFxUpdateFor(host,dt){
     p.x+=(p.vx+Math.sin(p.wob)*0.02)*dt;
     p.y+=p.vy*dt;
     // m加速度の影響: 登りが速いほど噴き出した湯気が下に置いていかれる（背景の星と同じ流れ）
-    const flow=dropOn?(180*_qpStarFlow):(10+(qpStarSpeed||0)*300);
+    const flow=dropOn?(15*_qpStarFlow):(10+(qpStarSpeed||0)*300); // 炎もm加速度に合わせる
     p.y+=flow*(dt/1000);
     p.rot+=p.rotV*dt;
     p.sp.x=p.x;p.sp.y=p.y;p.sp.rotation=p.rot;
@@ -2276,7 +2492,10 @@ function qpMissionLabel(st){
   return `   |   ミッションLv.${m.level||1} ${m.goal||''} (${m.progress||''})`;
 }
 function qpMissionPanelSync(){
+  // 右上のタスク表示は廃止（復活ミッションは相手の盤面のチェーン、自分の分はHUD行に表示）
   let el=document.getElementById('qp-mission-panel');
+  if(el&&el.style.display!=='none')el.style.display='none';
+  return;
   if(!el){
     el=document.createElement('div');el.id='qp-mission-panel';
     el.style.cssText='position:fixed;top:76px;right:16px;z-index:70;display:none;flex-direction:column;gap:0.25rem;max-width:min(340px,80vw);padding:0.55rem 0.8rem;border:1px solid rgba(255,46,99,0.55);border-radius:10px;background:rgba(10,12,28,0.88);box-shadow:0 0 24px rgba(255,46,99,0.22);pointer-events:none;font-family:Orbitron,"Share Tech Mono",monospace;';
@@ -2327,7 +2546,7 @@ function qpMissionPanelSync(){
   }
   el.style.display='flex';
 }
-function qpMissionFlash(index,mission){
+function qpMissionFlash(index,mission,color){
   const src=mission||qpMyMission;
   const slot=src&&src.slots&&src.slots[index];
   if(!slot||!slot.id||typeof document==='undefined')return;
@@ -2336,11 +2555,13 @@ function qpMissionFlash(index,mission){
   if(hud&&hud.dataset.missionSlot===slot.id)sels.push('#qp-hud-mission');
   const nodes=[];
   sels.forEach(sel=>document.querySelectorAll(sel).forEach(n=>nodes.push(n)));
+  const cls=color==='red'?'qp-mission-flash-r':'qp-mission-flash-y';
   nodes.forEach(node=>{
-    node.classList.remove('qp-mission-flash');
+    node.classList.remove('qp-mission-flash-y');
+    node.classList.remove('qp-mission-flash-r');
     void node.offsetWidth;
-    node.classList.add('qp-mission-flash');
-    setTimeout(()=>node.classList.remove('qp-mission-flash'),340);
+    node.classList.add(cls);
+    setTimeout(()=>node.classList.remove(cls),340);
   });
 }
 function qpMissionChainSync(){
@@ -2372,10 +2593,12 @@ function qpMissionChainSync(){
   // チェーン表示状態（HUD行・パネルの重複防止に使用）
   _qpChainShowingPartner=!!(partnerState&&!partnerState.alive&&myMission&&Array.isArray(myMission.slots)&&myMission.slots.length);
   _qpChainShowingSelf=!!(myState&&!myState.alive&&partnerMission&&Array.isArray(partnerMission.slots)&&partnerMission.slots.length);
+  let shownSelf=false,shownPartner=false;
   for(const entry of entries){
     const m=entry.mission;
     const slots=m&&Array.isArray(m.slots)?m.slots:null;
     if(!entry.st||entry.st.alive||!slots||!slots.length||!entry.rect){hide(entry.key);continue;}
+    if(entry.key==='self')shownSelf=true;else shownPartner=true;
     const id='qp-mission-chain-'+entry.key;
     let el=document.getElementById(id);
     if(!el){
@@ -2405,6 +2628,8 @@ function qpMissionChainSync(){
     }
     el.style.display='flex';
   }
+  _qpChainShowingSelf=shownSelf;
+  _qpChainShowingPartner=shownPartner;
 }
 let qpMissionRuntime=null;
 let _qpChainShowingPartner=false;
@@ -2528,7 +2753,10 @@ function qpMissionEvent(ev){
     const def=qpMissionGetDef(m.slots[i].id);if(!def)continue;
     const beforeN=st.n,beforeTime=st.time;
     if(qpMissionApply(def,st,ev))qpMissionMarkDone(i,m.slots[i]);
-    else if(def.kind!=='stackTopTime'&&def.kind!=='noGarbageTime'&&def.kind!=='noCancelTime'&&(st.n>beforeN||st.time>beforeTime))qpMissionFlash(i,m);
+    else if(def.kind!=='stackTopTime'&&def.kind!=='noGarbageTime'&&def.kind!=='noCancelTime'){
+      if(st.n>beforeN||st.time>beforeTime)qpMissionFlash(i,m,'yellow');      // 進んだ: 黄色
+      else if(st.n<beforeN||st.time<beforeTime)qpMissionFlash(i,m,'red');    // リセット: 赤色
+    }
   }
 }
 function _qpMissionTick(){
@@ -2709,7 +2937,7 @@ function qpMatchReset(){
   _qpStarFlow=0;
   _qpLastLocalClearMs=0;
   _qpLeaderUntil=0;
-  qpWarnUntil=0;qpWarnLines=0;
+  qpWarnUntil=0;qpWarnLines=0;qpWarnHoleCol=-1;
   _qpRankSig='';
   // drop mode: 次の試合は y加速度 からやり直す（背景の流れも中立に戻す）
   _qpMyAlt=0;_qpDropLastMs=null;
@@ -2752,7 +2980,7 @@ function qpPushGain(n){
     _qpGainBlinkStop();
     if(_qpGainEl&&_qpGainEl.parentNode)_qpGainEl.parentNode.removeChild(_qpGainEl);
     _qpGainEl=null;_qpGainVal=0;
-  },1000);
+  },1500);
 }
 function _qpGainPlace(){
   const mEl=document.getElementById('qp-hud-m');
@@ -2815,7 +3043,10 @@ function qpDuoPushGain(n,side){
   const startX=side==='partner'?g.partnerX:g.myX;
   const startY=g.bottomY+14;
   const mr=mEl.getBoundingClientRect();
-  const dx=(mr.left+mr.width/2)-startX,dy=(mr.top+mr.height/2)-startY;
+  // 吸い込み先はm表示の中心。要素の中心(startY+offsetHeight/2)基準で差分を取る
+  // （旧実装はstartY=上端基準のままだったため、最終位置が数字の高さの半分だけ下にズレていた）
+  const eh=el.offsetHeight||0;
+  const dx=(mr.left+mr.width/2)-startX,dy=(mr.top+mr.height/2)-(startY+eh/2);
   el.style.position='fixed';el.style.left=startX+'px';el.style.top=startY+'px';
   el.style.setProperty('--gx100',dx+'px');
   el.style.setProperty('--gy100',dy+'px');
@@ -2823,6 +3054,7 @@ function qpDuoPushGain(n,side){
   el.style.animation='none';void el.offsetWidth;el.style.animation='';
   _qpDuoGainBlink(side,true);
   if(_qpDuoGain.timer[side])clearTimeout(_qpDuoGain.timer[side]);
+  // 吸い込みアニメ(1s)と同期して消す（mの手前まで近づいてからフェードアウト）
   _qpDuoGain.timer[side]=setTimeout(()=>{
     _qpDuoGainBlink(side,false);
     const e=_qpDuoGain.el[side];if(e&&e.parentNode)e.parentNode.removeChild(e);
@@ -2885,7 +3117,10 @@ function _qpMainCenterX(host){
   return g?g.centerX:(host.mainBX+(_qpMainBW(host)||BOARD_W)/2);
 }
 function qpMatchHudSync(){
-  if(!quickPlayMode||qpMatchEnded)return;
+  if(!quickPlayMode||qpMatchEnded){
+    const il0=document.getElementById('qp-input-latency');if(il0&&il0.style.display!=='none')il0.style.display='none';
+    return;
+  }
   const hud=document.getElementById('qp-hud');if(!hud)return;
   if(renderer&&renderer.mainBX!==undefined&&renderer._uiScale){
     const sc=renderer._uiScale;
@@ -2931,16 +3166,20 @@ function qpMatchHudSync(){
         return d;
       });
     }
-    if(decEl.__dec!==decStr){
-      decEl.__dec=decStr;
+    if(decEl.__decLen!==decStr.length){
+      decEl.__decLen=decStr.length;
       decEl.textContent='';
-      decEl._digits=Array.from(decStr).map((ch,di)=>{
+      decEl._digits=Array.from(decStr).map(()=>{
         const d=document.createElement('span');
         d.className='qp-hud-digit';d.style.display='inline-block';
-        d.textContent=ch;
         decEl.appendChild(d);
         return d;
       });
+    }
+    if(decEl.__dec!==decStr){
+      decEl.__dec=decStr;
+      const _ds=Array.from(decStr);
+      decEl._digits.forEach((d,di)=>{d.textContent=_ds[di]||'';});
     }
     // 白い数字（ライン消去）でmが上がった時だけ飛び跳ねる。間隔2倍遅く・感度半分
     const _nowMs=performance.now();
@@ -2951,15 +3190,24 @@ function qpMatchHudSync(){
     }else _qpMBounce=0;
     const bAmp=Math.min(14,(1.5+qpStarSpeed*4))*_qpMBounce;
     const bPh=performance.now()*(0.004+qpStarSpeed*0.002);
-    if(intEl&&intEl._digits)intEl._digits.forEach((d,di)=>{
-      d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+di*0.9))*bAmp).toFixed(1)+'px)';
-    });
-    if(decEl&&decEl._digits)decEl._digits.forEach((d,di)=>{
-      d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+1.6+di*0.9))*bAmp).toFixed(1)+'px)';
-    });
+    if(bAmp>0.05){
+      mEl.__bounced=true;
+      if(intEl&&intEl._digits)intEl._digits.forEach((d,di)=>{
+        d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+di*0.9))*bAmp).toFixed(1)+'px)';
+      });
+      if(decEl&&decEl._digits)decEl._digits.forEach((d,di)=>{
+        d.style.transform='translateY('+(-Math.abs(Math.sin(bPh+1.6+di*0.9))*bAmp).toFixed(1)+'px)';
+      });
+    }else if(mEl.__bounced){
+      mEl.__bounced=false;
+      if(intEl&&intEl._digits)intEl._digits.forEach(d=>{d.style.transform='translateY(0px)';});
+      if(decEl&&decEl._digits)decEl._digits.forEach(d=>{d.style.transform='translateY(0px)';});
+    }
     const meState=qpPlayerMap[socket.id];
     const partnerState=qpDuoPartnerId?qpPlayerMap[qpDuoPartnerId]:null;
-    const someoneDead=!!((meState&&!meState.alive)||(partnerState&&!partnerState.alive));
+    // mが赤くなるのはhard duoのみ（通常duoでは色は変わらない）
+    const _hardDuo=!!(roomSettings&&roomSettings.duoOn&&roomSettings.duoHard);
+    const someoneDead=_hardDuo&&!!((meState&&!meState.alive)||(partnerState&&!partnerState.alive));
     if(someoneDead){
       const wave=0.5+0.5*Math.sin((performance.now()%1000)/1000*Math.PI*2);
       const r=Math.round(120+135*wave),g=Math.round(8+34*wave),b=Math.round(20+45*wave);
@@ -2984,6 +3232,28 @@ function qpMatchHudSync(){
     if(tb.__t!==tv2){tb.__t=tv2;tb.textContent=tv2;}
     const az=qpMyTargetedBy>0;
     if(!!tb.__z!==az){tb.__z=az;tb.classList.toggle('zero',!az);}
+  }
+  // ── 操作遅延のリアルタイム表示（DAS/ARR/DCD・入力→移動の実測） ──
+  const il=document.getElementById('qp-input-latency');
+  if(il){
+    const fps=(typeof gameApp!=='undefined'&&gameApp&&gameApp.ticker)?Math.max(1,Math.round(gameApp.ticker.FPS||60)):60;
+    const _toMs=(v,unit)=> (unit==='frames') ? Math.round((v||0)*(1000/fps)) : (v||0);
+    const dasV=_toMs(settings.dasDelay??133,settings.dasDelayUnit);
+    const arrV=_toMs(settings.arrInterval??20,settings.arrIntervalUnit);
+    const dcdV=_toMs(settings.dcdDelay||0,settings.dcdDelayUnit);
+    const uu=settings.dasDelayUnit==='frames'?'f':(settings.arrIntervalUnit==='frames'?'f':(settings.dcdDelayUnit==='frames'?'f':'ms'));
+    const txt=`DAS ${dasV}ms · ARR ${arrV}ms · DCD ${dcdV}ms | ${fps}fps | 入力→反映 ${(window._lastInputLatency||0).toFixed(1)}ms`;
+    if(il.__t!==txt){il.__t=txt;il.textContent=txt;}
+  }
+  // 操作遅延表示の位置（盤面上端の上）
+  const il2=document.getElementById('qp-input-latency');
+  if(il2&&renderer&&renderer.mainBX!==undefined){
+    const sc=renderer._uiScale||1;
+    const lx=(qpDuoGeom(renderer).centerX-(renderer.mainBW||BOARD_W*sc)/2)+'px';
+    const ty=((renderer.mainBY||0)-18)+'px';
+    if(il2.__l!==lx){il2.__l=lx;il2.style.left=lx;}
+    if(il2.__t2!==ty){il2.__t2=ty;il2.style.top=ty;}
+    if(il2.style.display!=='block')il2.style.display='block';
   }
   const mb=document.getElementById('qp-hud-mission');
   if(mb){
@@ -3314,10 +3584,11 @@ function _qpReviveEl(id){
 function qpShowReviveWait(remaining,mission){
   remaining=(remaining===undefined||remaining===null)?10:remaining;
   const el=_qpReviveEl('qp-revive-overlay');
-  el.style.cssText='position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:90;pointer-events:none;font-family:Orbitron,sans-serif;background:rgba(3,7,18,0.35);';
-  el.innerHTML=`<div style="color:#ff2e63;font-size:3rem;font-weight:900;text-shadow:0 0 40px #ff2e63">☠ DOWN</div>
-    <div style="color:#fff;font-size:0.95rem;margin-top:0.6rem;letter-spacing:0.08em">${mission?'相方がミッションを達成すると復活！':'相方がクリアすると復活！'}</div>
-    <div style="color:#ffbe0b;font-size:1.4rem;margin-top:0.4rem">${mission?'MISSION':'あと'} ${mission?'':`<span id="qp-revive-remaining">${remaining}</span> 回`}</div>`;
+  el.style.cssText='position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:90;font-family:Orbitron,sans-serif;background:rgba(3,7,18,0.35);';
+  el.innerHTML=`<div style="color:#ff2e63;font-size:3rem;font-weight:900;text-shadow:0 0 40px #ff2e63;pointer-events:none">☠ DOWN</div>
+    <div style="color:#fff;font-size:0.95rem;margin-top:0.6rem;letter-spacing:0.08em;pointer-events:none">${mission?'相方がミッションを達成すると復活！':'相方がクリアすると復活！'}</div>
+    <div style="color:#ffbe0b;font-size:1.4rem;margin-top:0.4rem;pointer-events:none">${mission?'MISSION':'あと'} ${mission?'':`<span id="qp-revive-remaining">${remaining}</span> 回`}</div>
+    <button class="btn btn-secondary" onclick="returnToRoom()" style="margin-top:2rem;font-size:0.72rem;padding:0.5rem 1.4rem;opacity:0.7">BACK TO ROOM</button>`;
   el.style.display='flex';
 }
 function _qpHideReviveWait(){
@@ -3388,6 +3659,26 @@ function qpShowInvite(fromId,fromName,rid){
   el.style.display='flex';
 }
 function qpHideInvite(){_qpPendingInvite=null;const el=document.getElementById('qp-invite-overlay');if(el)el.style.display='none';}
+// ── QP mランキング（MOD/モード別） ──
+function qpRenderMRanking(ranking){
+  if(!ranking)return;
+  const wrap=document.getElementById('qp-mrank-cats');if(!wrap)return;
+  wrap.querySelectorAll('.qp-mrank-cat').forEach(cat=>{
+    const k=cat.dataset.cat;
+    const rows=(ranking[k]||[]);
+    const el=cat.querySelector('.qp-mrank-rows');
+    if(!el)return;
+    if(!rows.length){el.innerHTML='<span style="color:rgba(255,255,255,0.35)">—</span>';return;}
+    el.innerHTML=rows.map((e,i2)=>{
+      const me=(typeof myName!=='undefined')&&e.name===myName;
+      const style=me?'display:flex;gap:0.4rem;align-items:baseline;color:#ffd700;font-weight:900':'display:flex;gap:0.4rem;align-items:baseline';
+      return '<div style="'+style+'"><span style="opacity:0.6;width:1.1em">'+(i2+1)+'</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:90px">'+esc(e.name)+'</span><span>'+qpFmtM(e.m)+'</span></div>';
+    }).join('');
+  });
+}
+socket.on('qp_ranking',({ranking})=>{
+  qpRenderMRanking(ranking);
+});
 socket.on('qp_invite_received',({fromId,fromName,roomId:rid})=>{
   qpShowInvite(fromId,fromName,rid);
 });
@@ -3403,6 +3694,7 @@ socket.on('qp_duo_partner',({ids,host})=>{
   }
 });
 socket.on('qp_state',({roomId:rid,host,started,players,roomSettings:rs,rankedMode:ranked})=>{
+  socket.emit('qp_ranking_get'); // QP mランキング要求
   if(typeof ranked==='boolean')rankedMode=ranked;
   qpRoomId=rid;roomId=rid;_lastUsedRoomId=rid;
   qpPlayers=players||[];qpPlayerMap={};
@@ -3465,7 +3757,10 @@ socket.on('qp_update',({players,started})=>{
     // 白い+Nは「ライン消去でmが上がった時だけ」（受動的な上昇では出さない）
     const cg=me.clearGain||0;
     if(cg-qpLastClearGain>0.4){
-      if(qpDuoGainActive())qpDuoPushGain(cg-qpLastClearGain,'me');else qpPushGain(cg-qpLastClearGain);
+      // ローカルで即時ポップ済み（表示から0.9秒以内）なら二重表示しない
+      if(performance.now()-_qpLastLocalGainMs>900){
+        if(qpDuoGainActive())qpDuoPushGain(cg-qpLastClearGain,'me');else qpPushGain(cg-qpLastClearGain);
+      }
       _qpMBounce=1; // 白い数字でmが上がった → m表示が飛び跳ねる
       // ローカルで即時発火済みなら二重加算しない（遅延なしライン消去対応）
       if(performance.now()-_qpLastLocalClearMs>900){
@@ -3506,9 +3801,11 @@ socket.on('qp_update',({players,started})=>{
 });
 
 // 10行以上のゴミ投入前の警告（12角星・赤枠・黄色「!」・回転）
-socket.on('qp_garbage_warning',({lines,warnMs})=>{
+let qpWarnHoleCol=-1; // windup警告のゴミ穴位置（Last Standの矢印表示用）
+socket.on('qp_garbage_warning',({lines,warnMs,holeCol})=>{
   qpWarnUntil=performance.now()+(warnMs||3000);
   qpWarnLines=lines||0;
+  qpWarnHoleCol=(typeof holeCol==='number')?holeCol:-1;
 });
 
 // 累計40ラインのmボーナス → 「bonus!」表示
@@ -3517,14 +3814,15 @@ socket.on('qp_line_bonus',()=>{ try{qpPushBonus();}catch(e){} });
 // LEADER: 白い数字50突破（サーバー検出・+10mボーナス付き）→ 10秒間の演出
 socket.on('qp_leader',({ids})=>{
   if(!Array.isArray(ids)||!ids.includes(socket.id))return;
-  _qpLeaderUntil=performance.now()+10000;
+  _qpLeaderStart=performance.now();
+  _qpLeaderUntil=_qpLeaderStart+10000;
 });
 
 // 試合終了 → 全員生き返り（プレビューをクリアして試合前に戻る）
 socket.on('qp_reset',({players})=>{
   qpBoards={};
   qpSelectedId=null;
-  qpWarnUntil=0;qpWarnLines=0;
+  qpWarnUntil=0;qpWarnLines=0;qpWarnHoleCol=-1;
   _qpHideReviveUI();
   qpMatchReset();
   qpResetMissionRuntime();
@@ -3576,14 +3874,7 @@ socket.on('qp_hard_duo_event',({event,duration,endsAt})=>{
 });
 socket.on('qp_hard_duo_permanent_garbage',({lines})=>{
   if(!gameState||!lines)return;
-  const cols=getGameCols();
-  gameState._qpPermanentGarbage=(gameState._qpPermanentGarbage||0)+lines;
-  for(let i=0;i<lines;i++){
-    const row=Array(cols).fill('R');
-    gameState.board.push(row);
-    gameState.board.shift();
-  }
-  gameState._anchorHardDuoPermanent();
+  gameState._queuePermanentRise(lines);
 });
 // 通常ボットの自動復活（5秒後）
 socket.on('qp_bot_revive',({id,name})=>{
@@ -3615,8 +3906,8 @@ function setupSpectatorView(players,host,qpm){
   const container=document.getElementById('pixi-container');
   container.innerHTML='';
   const W=container.clientWidth||window.innerWidth,H=container.clientHeight||window.innerHeight;
-  const res=settings.quality==='minimum'||settings.quality==='low'?1:settings.quality==='medium'?1.5:settings.quality==='ultra'?2.5:2;
-  gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:true,antialias:settings.quality!=='minimum'&&settings.quality!=='low',resolution:res,autoDensity:true});
+  const _dpr=Math.max(1,window.devicePixelRatio||1); // 端末DPR上限で過剰スーパーサンプリング防止
+ gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:(typeof _bgImageUrl!=='undefined'&&!!_bgImageUrl),powerPreference:'high-performance',antialias:settings.quality==='high'||settings.quality==='ultra',resolution:Math.min(_dpr,2),autoDensity:true});
   gameApp.ticker.maxFPS = settings.maxFPS||144;
   container.appendChild(gameApp.view);
   _applyBgImage();
@@ -3691,7 +3982,7 @@ function updateRoomSettingsUI(rs){
   if(brInput){brInput.value=rs.boardRows??20;if(brVal)brVal.textContent=rs.boardRows??20;}
   const gmInput=document.getElementById('garbage-mult-input');
   const gmVal=document.getElementById('garbage-mult-val');
-  if(gmInput){gmInput.value=rs.garbageMultiplier??2;if(gmVal)gmVal.textContent=rs.garbageMultiplier??2;}
+  if(gmInput){gmInput.value=rs.garbageMultiplier??5;if(gmVal)gmVal.textContent=rs.garbageMultiplier??5;}
   const mdInput=document.getElementById('mult-delay-input');
   const mdVal=document.getElementById('mult-delay-val');
   if(mdInput){mdInput.value=rs.multiplierDelayMin??1.6;if(mdVal)mdVal.textContent=(rs.multiplierDelayMin??1.6).toFixed(1);}
@@ -3723,7 +4014,7 @@ function updateRoomSettingsUI(rs){
     const spdLabel=spd>=1500?'SLOW':spd>=900?'NORMAL':spd>=500?'FAST':'VERY FAST';
     const bots=roomPlayers.filter(p=>p.isBot);
     const botStr=bots.length>0?bots.map(b=>`${b.name} ${botTypeLabel(b.botType,b.botLevel)}`).join(', '):'None';
-    const gmLabel=rs.puyotetMode?`×${rs.garbageMultiplier??2}`:'—';
+    const gmLabel=rs.puyotetMode?`×${rs.garbageMultiplier??5}`:'—';
     const md=(rs.multiplierDelayMin??1.6).toFixed(1)+'min';const mi=(rs.multiplierIntervalSec??1).toFixed(1)+'s';const mr=(rs.multiplierRate??0.03).toFixed(3);
 vo.innerHTML=`<div class="settings-view-row"><span>⚡ Mutation</span><span style="color:var(--neon-cyan)">${modeStr}</span></div><div class="settings-view-row"><span>⏩ Speed</span><span style="color:var(--neon-yellow)">${spdLabel}</span></div><div class="settings-view-row"><span>🔒 Lock Delay</span><span style="color:var(--neon-yellow)">${rs.lockDelay??1000}ms</span></div><div class="settings-view-row"><span>🤖 BOT(s)</span><span style="color:var(--neon-cyan)">${botStr}</span></div><div class="settings-view-row"><span>📏 Board Height</span><span style="color:var(--neon-cyan)">${rows}</span></div><div class="settings-view-row"><span>🔄 Garbage Rate</span><span style="color:var(--neon-yellow)">${gmLabel}</span></div><div class="settings-view-row"><span>⏱ Mult</span><span style="color:rgba(255,200,100,0.8)">${md}/${mi}/${mr}</span></div>${rs.shogiMode?'<div class="settings-view-row"><span>♟ Shogi</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.soloMode?'<div class="settings-view-row"><span>🎮 Solo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.season1Mode?'<div class="settings-view-row"><span>🏆 Season1</span><span style="color:var(--neon-green)">ON</span></div>':''}${rs.cheeseMode?'<div class="settings-view-row"><span>🧀 Cheese</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.puyotetMode?'<div class="settings-view-row"><span>🍬 PuyoTet</span><span style="color:var(--neon-pink)">ON</span></div>':''}${rs.batchComboMode?'<div class="settings-view-row"><span>🔗 Batch Combo</span><span style="color:var(--neon-cyan)">ON</span></div>':''}${rs.sevenPointMode?'<div class="settings-view-row"><span>🏆 7-Point Match</span><span style="color:var(--neon-yellow)">ON</span></div>':''}${rs.recordTraining?'<div class="settings-view-row"><span>🔴 Recording</span><span style="color:#ff006e">ON</span></div>':''}`;
   }
@@ -3821,13 +4112,13 @@ function updateBotList(players){
   const bots=players.filter(p=>p.isBot);
   const el=document.getElementById('bot-list');
   if(!el)return;
-  const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
-  const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
+  const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', blazing:'BZ', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
+  const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', blazing:'#ff8c00', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
   el.innerHTML=bots.map(b=>{
     const list = playerModLists && playerModLists[b.id] ? playerModLists[b.id].filter(m=>m&&m!=='none') : (playerMods && playerMods[b.id] ? [playerMods[b.id]] : [b.mod||'none']);
     const activeMods = list.filter(m=>m&&m!=='none');
     const mod = activeMods.length ? activeMods : (playerMods&&playerMods[b.id]||b.mod||'none');
-    const modOpts=['none','doubleGarbage','allspin','warlock','laststand','badhole','backfire','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
+    const modOpts=['none','doubleGarbage','allspin','warlock','laststand','badhole','backfire','blazing','tower','helmet','rock','rebound','messiness','gravity','magic','dice','freefall','snow','end','block'];
     const modSel=isHost?`<select onchange="setBotMod('${b.id}',this.value)" style="background:rgba(0,20,30,0.9);color:#00f5ff;border:1px solid rgba(0,245,255,0.25);border-radius:4px;padding:0.1rem 0.3rem;font-size:0.65rem;margin-left:0.3rem">${modOpts.map(o=>`<option value="${o}" ${o===mod?'selected':''}>${o==='none'?'なし':(modLabels[o]||o)}</option>`).join('')}</select>`:`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`;
     const modBadge = activeMods.length ? activeMods.map(m=>`<span style="font-size:0.55rem;color:${modColors[m]||'#fff'};background:rgba(255,255,255,0.1);border-radius:2px;padding:0 3px;margin:0 2px;font-weight:700">${modLabels[m]||m}</span>`).join(' / ') : (mod!=='none'?`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`:'');
     return `<div style="display:flex;align-items:center;justify-content:space-between;padding:0.3rem 0;border-bottom:1px solid rgba(255,255,255,0.05)"><span style="color:rgba(255,255,255,0.7);font-size:0.75rem">${esc(b.name)} <span style="color:var(--neon-yellow)">${botTypeLabel(b.botType,b.botLevel)}</span>${mod!=='none'&&!isHost?'<span style="font-size:0.6rem;color:'+modColors[mod]+';background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">'+modLabels[mod]+'</span>':''}${_hasCustomBotCode?'<span style="color:#00f5ff;font-size:0.6rem;margin-left:0.3rem">[CUSTOM]</span>':''}</span><span style="display:flex;align-items:center">${modBadge}${modSel}<button onclick="kickBot('${b.id}')" style="background:rgba(255,0,110,0.2);border:1px solid rgba(255,0,110,0.4);color:#ff006e;border-radius:4px;padding:0.15rem 0.5rem;cursor:pointer;font-size:0.7rem;margin-left:0.3rem">KICK</button></span></div>`;
@@ -3839,8 +4130,8 @@ function updatePlayerList(players){
     const mode = (playerModes[p.id] || 'tetris').toUpperCase();
     const modeColor = mode==='TETRIS'?'var(--neon-cyan)':'var(--neon-pink)';
     const mod = playerMods[p.id] || 'none';
-    const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
-    const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
+    const modLabels = {doubleGarbage:'DG', allspin:'AS', warlock:'WL', laststand:'LS', badhole:'BH', backfire:'BF', blazing:'BZ', tower:'TW', helmet:'HM', rock:'RK', rebound:'RB', messiness:'MS', gravity:'GR', magic:'MG', dice:'DI', freefall:'FF', snow:'SN', end:'EN', block:'BK'};
+    const modColors = {doubleGarbage:'#ffbe0b', allspin:'#cc00ff', warlock:'#7700ff', laststand:'#ff5500', badhole:'#00ffaa', backfire:'#ff3b3b', blazing:'#ff8c00', tower:'#ff9a00', helmet:'#ff4488', rock:'#3b82f6', rebound:'#ff006e', messiness:'#a3e635', gravity:'#22d3ee', magic:'#d946ef', dice:'#f97316', freefall:'#38bdf8', snow:'#7dd3fc', end:'#a78bfa', block:'#ff3333'};
     const modBadge = mod!=='none'?`<span style="font-size:0.6rem;color:${modColors[mod]||'#fff'};background:rgba(255,255,255,0.1);border-radius:3px;padding:0 4px;margin-left:4px;font-weight:700">${modLabels[mod]||mod}</span>`:'';
     return `<div class="player-item">
       <div class="player-avatar" style="${p.isBot?'background:rgba(255,190,11,0.2);border-color:rgba(255,190,11,0.5);color:#ffbe0b':''}">${p.name[0].toUpperCase()}</div>
@@ -3855,9 +4146,11 @@ function updatePlayerList(players){
 }
 
 // ---- Countdown then start ----
-socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSettings:rs,shogiMode:sm,isSolo:solo,allspinMode:asm,fortyLineMode:flm,cheeseMode:chm,blitzMode:blm,fourWideMode:fwm,puyotetMode:ptm,batchComboMode:bcm,sevenPointMode:spm,pointMatch:pmatch,quickPlayMode:qpm,rankedMode:rkm,rankPointMatch:rpm,boardRows:br,playerModes:pm,playerMods:pmod})=>{
+socket.on('game_start',async ({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSettings:rs,shogiMode:sm,isSolo:solo,allspinMode:asm,fortyLineMode:flm,cheeseMode:chm,blitzMode:blm,fourWideMode:fwm,puyotetMode:ptm,batchComboMode:bcm,sevenPointMode:spm,pointMatch:pmatch,quickPlayMode:qpm,rankedMode:rkm,rankPointMatch:rpm,boardRows:br,playerModes:pm,playerMods:pmod,midJoin:mj})=>{
+  // 途中参加: 進行中の試合にそのまま合流する（ガードは素通り）
+  if(mj){ qpAwaitingStart=false; qpStartRequested=true; }
   // 死亡→ロビー復帰後の自動再開を遮断する（自分がPLAYを押した場合のみ許可）
-  if(qpAwaitingStart&&!qpStartRequested&&isHost){
+  else if(qpAwaitingStart&&!qpStartRequested&&isHost){
     console.log('[QP] auto game_start ignored (waiting for explicit PLAY)');
     qpStartRequested=false;
     return;
@@ -3924,19 +4217,19 @@ socket.on('game_start',({players,bagSeed,mutationMode:mu,mutationSeed:ms,roomSet
   const s20Btn=document.getElementById('send20lines-btn');
   if(s20Btn)s20Btn.style.display=isHost?'block':'none';
   if(allspinMode){
-    showCountdown(bagSeed,()=>initAllSpinGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initAllSpinGame(players,bagSeed));
   } else if(fortyLineMode){
-    showCountdown(bagSeed,()=>initFortyLineGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initFortyLineGame(players,bagSeed));
   } else if(cheeseMode){
-    showCountdown(bagSeed,()=>initCheeseGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initCheeseGame(players,bagSeed));
   } else if(blitzMode){
-    showCountdown(bagSeed,()=>initBlitzGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initBlitzGame(players,bagSeed));
   } else if((pm&&pm[myId]==='puyo')||(playerModes&&playerModes[myId]==='puyo')||myGameMode==='puyo'){
     // サーバーが playerModes で判定した値を優先する。ローカルの myGameMode は
     // backToLobby で tetris に戻るため 古くなることがある。
-    showCountdown(bagSeed,()=>initPuyoGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initPuyoGame(players,bagSeed));
   } else {
-    showCountdown(bagSeed,()=>initGame(players,bagSeed));
+    await showCountdown(bagSeed,()=>initGame(players,bagSeed));
   }
   if(sm)addChatSystem('♟ SHOGI MODE: BOT responds to each of your moves!');
   if(solo)addChatSystem('🎮 SOLO MODE — survive as long as possible!');
@@ -3968,14 +4261,14 @@ function seededRng(seed){
   };
 }
 
-function showCountdown(bagSeed,cb){
+async function showCountdown(bagSeed,cb){
   _recalcBoardSize(); // 4wideモードに応じてBOARD_W/Hを更新
   if(gameApp){try{gameApp.destroy(true);}catch(e){}gameApp=null;}
   const container=document.getElementById('pixi-container');
   container.innerHTML='';
   const W=container.clientWidth||window.innerWidth,H=container.clientHeight||window.innerHeight;
-  const res=settings.quality==='minimum'||settings.quality==='low'?1:settings.quality==='medium'?1.5:settings.quality==='ultra'?2.5:2;
-  gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:true,antialias:settings.quality!=='minimum'&&settings.quality!=='low',resolution:res,autoDensity:true});
+  const _dpr=Math.max(1,window.devicePixelRatio||1);
+ gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:(typeof _bgImageUrl!=='undefined'&&!!_bgImageUrl),powerPreference:'high-performance',antialias:settings.quality==='high'||settings.quality==='ultra',resolution:Math.min(_dpr,2),autoDensity:true});
   gameApp.ticker.maxFPS = settings.maxFPS||144;
   container.appendChild(gameApp.view);
   _applyBgImage();
@@ -4108,6 +4401,13 @@ const PIECE_SHAPES={
 const KICK_JLSTZ={'0->1':[[-1,0],[-1,1],[0,-2],[-1,-2]],'1->0':[[1,0],[1,-1],[0,2],[1,2]],'1->2':[[1,0],[1,-1],[0,2],[1,2]],'2->1':[[-1,0],[-1,1],[0,-2],[-1,-2]],'2->3':[[1,0],[1,1],[0,-2],[1,-2]],'3->2':[[-1,0],[-1,-1],[0,2],[-1,2]],'3->0':[[-1,0],[-1,-1],[0,2],[-1,2]],'0->3':[[1,0],[1,1],[0,-2],[1,-2]]};
 const KICK_I={'0->1':[[1,0],[-2,0],[-2,-1],[1,2]],'1->0':[[-1,0],[2,0],[-1,-2],[2,1]],'1->2':[[-1,0],[2,0],[-1,2],[2,-1]],'2->1':[[-2,0],[1,0],[-2,1],[1,-2]],'2->3':[[2,0],[-1,0],[2,1],[-1,-2]],'3->2':[[1,0],[-2,0],[1,2],[-2,-1]],'3->0':[[1,0],[-2,0],[1,-2],[-2,1]],'0->3':[[-1,0],[2,0],[-2,-1],[2,1]]};
 const KICK_I_180=[[0,-1],[1,0],[0,1],[-1,0]];
+// 180°回転キックテーブル（J,L,S,T,Z）。座標は右+x・上+y基準で、ボード座標ではy反転して適用
+const KICK180_JLSTZ={
+  '0->2':[[0,0],[0,-1],[1,-1],[-1,-1],[1,0],[-1,0]],
+  '2->0':[[0,0],[0,1],[-1,1],[1,1],[-1,0],[1,0]],
+  '1->3':[[0,0],[1,0],[1,-2],[1,-1],[0,-2],[0,-1]],
+  '3->1':[[0,0],[-1,0],[-1,-2],[-1,-1],[0,-2],[0,-1]],
+};
 const PIECE_TYPES=['I','O','T','S','Z','J','L'];
 const PLAYER_CELL_SET=new Set(PIECE_TYPES);
 function isPlayerPlacedCellValue(c){return typeof c==='string'&&PLAYER_CELL_SET.has(c);}
@@ -4202,7 +4502,11 @@ class TetrisGame{
     this.pps = 0;
     this.apm = 0;
     this.vs = 0;
-    this._garbagePushY = 0;
+this._garbagePushY = 0;
+    this._boardDirty = true;
+    this._boardHashCache = null;
+    this._ghostYCache=null;
+    this._ghostYCacheVal=null;
     this._lockHalf = false;
     this._bombCells = null;
     this.batchComboBuffer = 0; // バッチコンボ: 蓄積攻撃量
@@ -4221,15 +4525,6 @@ class TetrisGame{
     this._towerEl = null;        // HUD要素
     this._towerHUDT = null;
     this._lsRiseQueue = null;     // Last Stand: せり上がり中の未適用ゴミ行（消した分を相殺するため）
-    this._lsAccWinStart=null;     // Last Stand: 10秒蓄積窓の開始時刻(未開始ならnull)
-    this._lsAccLines=0;           // Last Stand: 現在の窓に溜まったライン数(3倍後)
-    this._lsAccTimer=null;        // Last Stand: 7秒判定/投入開始のsetTimeout
-    this._lsFromId=null;          // Last Stand: 窓開始時の送信元
-    this._lsMarkCount=0;          // Last Stand: 拡張マーク数(0=対象外/1/2)
-    this._lsFlushAt=0;            // Last Stand: キュー投入開始時刻
-    this._lsCarryLines=0;         // Last Stand: 拡張マーク後に送られてきた持ち越しライン数(3倍後)
-    this._lsCarryFromId=null;     // Last Stand: 持ち越しラインの送信元
-    this._lsHoleCol=undefined;    // Last Stand: 現在の窓の穴位置（矢印表示用）
     this._helmetHoleBase = undefined; // Helmet: 直列ゴミの穴ベース列（次キューごとに±1ずつ蛇行）
     // 注意: _helmetBiased は constructor冒頭で決定済み（ここで上書きしない）
     this._helmetStreak = 0;           // Helmet: 偏りミノの連続残り（冒頭で0初期化済み）
@@ -4241,9 +4536,9 @@ class TetrisGame{
     if(myHasMod('tower')) this._initTower();
     if(myHasMod('badhole')) this._initBadholeIdle();
     if(myHasMod('badhole')){
-      // Bad Hole: 開始時に穴4~6個のゴミ4ラインをキューに溜める
+      // Bad Hole: 開始時に穴4~6個のゴミ10ラインをキューに溜める
       const rt=performance.now()+1200;
-      this.garbageQueue.push({lines:4,fromId:socket.id,readyAt:rt,holeCol:0,holes3:0,badHole:true});
+      this.garbageQueue.push({lines:10,fromId:socket.id,readyAt:rt,holeCol:0,holes3:0,badHole:true});
     }
     if(myHasMod('warlock')){
       // Warlock: 開始時に穴バラのガベージを5ラインキューに溜める
@@ -4255,19 +4550,30 @@ class TetrisGame{
       }
     }
     if(myHasMod('laststand')){
-      // Last Stand: 開始時に永久ゴミ6段が盤面下に出現する
-      const cols=getGameCols();
-      this._qpPermanentGarbage=(this._qpPermanentGarbage||0)+6;
-      for(let i=0;i<6;i++){
-        this.board.push(Array(cols).fill('R'));
-        this.board.shift();
-      }
-      this._anchorHardDuoPermanent();
+      // Last Stand: 開始時に永久ゴミ6段（1段ずつ1秒間隔で出現）
+      this._queuePermanentRise(6);
     }
     if(myHasMod('dice')){
-      // Dice: 開始時に10ライン分のゴミ（各行7穴）をキューに溜める
-      const rt=performance.now()+1200;
-      this.garbageQueue.push({lines:10,fromId:socket.id,readyAt:rt,holes3:0,dice:true,diceHoles:7});
+      // Dice: 開始時に「3×3の中心に穴があいたガベージ」6個（縦3×横2）。
+      // 横は2マス間隔・縦は1マス間隔 → 合計の高さは11ライン
+      const cols=getGameCols();
+      const ringRows=[0,4,8]; // 縦: 3段 + 1マス間隔
+      const ringCols=[0,5];   // 横: 3マス + 2マス間隔
+      for(let r=0;r<11;r++){
+        const row=Array(cols).fill(0); // 隙間（間隔）は空きセル
+        for(const rb of ringRows){
+          if(r<rb||r>rb+2)continue;
+          for(const cb of ringCols){
+            for(let c=cb;c<cb+3&&c<cols;c++){
+              row[c]='G';
+              if(r===rb+1&&c===cb+1)row[c]=0; // リングの中央に穴
+            }
+          }
+        }
+        this.board.push(row);this.board.shift();
+      }
+      this._boardDirty=true;
+    this._ghostYCache=null;
     }
     if(myHasMod('helmet')){
       // Helmet: ストreakをリセット。
@@ -4280,12 +4586,6 @@ class TetrisGame{
     const baseShape=PIECE_SHAPES[type][0];
     const mutated=applyMutation(type,baseShape);
     const entry={type, customShape: mutated||null};
-    // ── MOD: Helmet ── 30%の確率でNEXT表示だけ別のミノ（デタラメ）にする。盤面に出現する時は本物(type)を使う
-    if(myHasMod('helmet') && PIECE_TYPES.length>1 && Math.random()<0.3){
-      let fake;
-      do{ fake=PIECE_TYPES[Math.floor(Math.random()*PIECE_TYPES.length)]; }while(fake===type);
-      entry.fakeType=fake;
-    }
     return entry;
   }
 
@@ -4310,6 +4610,7 @@ class TetrisGame{
   }
 
   spawnPiece(){
+    this._nextDirty=true; // NEXTキューが変わった
     this._spawnAt=performance.now(); // DCD(ミノ出現直後のDAS遅延)基準時刻
     this._spawnDasFrame=_gameFrameCount; // フレーム数設定用
     this.pieceCount++;
@@ -4406,6 +4707,7 @@ class TetrisGame{
     if(this._diceFrozen()) return false;
     const oldRot=this.current.rotation;
     const newRot=((oldRot+(dir>0?1:3))%4+4)%4;
+    this._wasKicked=false; // 前回のキック状態を引き継がない
     // スピン前の状態を保存（残像用）
     const prePiece={...this.current};
     const preShape=this._getShapeForPiece(this.current).map(r=>[...r]);
@@ -4414,17 +4716,19 @@ class TetrisGame{
       const rotated=rotateMatrix(this.current.customShape,dir>0?1:-1);
       const base={...this.current,rotation:newRot,customShape:rotated};
       if(this.isValid(base)){
-        this.current=base;this._wasRotated=true;this._noteRotation(dir);this.checkSpin(0,0,false);this._updateLockAfterMove();SFX.rotate();
-        if(this.lastSpin){renderer&&renderer.onSpinTilt(dir);renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
+        this.current=base;this._wasRotated=true;this._noteRotation(dir);this._updateLockAfterMove();SFX.rotate();
+        this.checkSpin(0,0,false);
+        if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
         return true;
       }
       // Try simple kicks for custom pieces
       for(const[kx,ky]of [[-1,0],[1,0],[0,-1],[0,1],[-2,0],[2,0]]){
         const t={...base,x:base.x+kx,y:base.y-ky};
         if(this.isValid(t)){
-this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir);this.checkSpin(kx,ky,true);this._updateLockAfterMove();SFX.rotate();
-          if(this.lastSpin){renderer&&renderer.onSpinTilt(dir);renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
-          return true;
+        this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir);this._updateLockAfterMove();SFX.rotate();
+        this.checkSpin(kx,ky,true);
+        if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
+        return true;
         }
       }
       return false;
@@ -4433,15 +4737,17 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     const kicks=this.current.type==='I'?KICK_I[key]:KICK_JLSTZ[key];
     const base={...this.current,rotation:newRot};
     if(this.isValid(base)){
-      this.current=base;this._wasRotated=true;this._noteRotation(dir);this.checkSpin(0,0,false);this._updateLockAfterMove();SFX.rotate();
-      if(this.lastSpin){renderer&&renderer.onSpinTilt(dir);renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
+      this.current=base;this._wasRotated=true;this._noteRotation(dir);this._updateLockAfterMove();SFX.rotate();
+      this.checkSpin(0,0,false);
+      if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
       return true;
     }
     if(kicks)for(const[kx,ky]of kicks){
       const t={...base,x:base.x+kx,y:base.y-ky};
       if(this.isValid(t)){
-        this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir);this.checkSpin(kx,ky,true);this._updateLockAfterMove();SFX.rotate();
-        if(this.lastSpin){renderer&&renderer.onSpinTilt(dir);renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
+        this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir);this._updateLockAfterMove();SFX.rotate();
+        this.checkSpin(kx,ky,true);
+        if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
         return true;
       }
     }
@@ -4452,14 +4758,38 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this.lastSpin=null;this.lastSpinType=null;
     if(this.current.customShape)return; // skip spin detection for mutated pieces
     const type=this.current.type,x=this.current.x,y=this.current.y,rot=this.current.rotation;
-    // ── 汎用スピン: 回転後の位置で左右・上下のいずれにも動けない場合は全ミノをスピン判定 ──
+    // ── 4wide: 左右下に動けない + 最後の操作がスピン + Iミノではない ──
+    if(fourWideMode){
+      if(this._wasRotated&&type!=='I'&&type!=='O'){
+        const _4wL=!this.isValid(this.current,-1,0);
+        const _4wR=!this.isValid(this.current,1,0);
+        const _4wD=!this.isValid(this.current,0,1);
+        if(_4wL&&_4wR&&_4wD){
+          this.lastSpin=type;
+          this.lastSpinType=type+'SPIN';
+        }
+      }
+      return;
+    }
+    // T以外(S/Z/L/J/I)は「上下左右4方向すべてに動けない(完全固定)」のみスピン扱い（Oは対象外）
+    if(type!=='T'&&type!=='O'){
+      const _immL=!this.isValid(this.current,-1,0);
+      const _immR=!this.isValid(this.current,1,0);
+      const _immD=!this.isValid(this.current,0,1);
+      const _immU=!this.isValid(this.current,0,-1);
+      if(_immL&&_immR&&_immD&&_immU){
+        this.lastSpin=type;this.lastSpinType=type+'SPIN';
+      }
+      return;
+    }
+    if(type==='O')return;
     const _immL=!this.isValid(this.current,-1,0);
     const _immR=!this.isValid(this.current,1,0);
     const _immD=!this.isValid(this.current,0,1);
     const _immU=!this.isValid(this.current,0,-1);
     if(_immL&&_immR&&_immD&&_immU){
       this.lastSpin=type;
-      this.lastSpinType=type==='T'?'TSPIN':type+'SPIN';
+      this.lastSpinType='TSPIN';
       return;
     }
     if(type==='T'){
@@ -4473,28 +4803,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         if(myHasMod('allspin')&&this.lastSpinType==='MINI_TSPIN') this.lastSpinType='TSPIN';
       }
     }
-    if(['S','Z','L','J'].includes(type)){
-      // S/Z/L/J spins require a wall kick to have been used
-      if(!kicked)return;
-      const shape=this.getShape(type,rot,null);let bb=false;
-      outer:for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
-        if(!shape[r][c])continue;const ny=y+r+1;
-        if(ny>=ROWS+HIDDEN||(ny>=0&&this.board[ny]?.[x+c])){bb=true;break outer;}
-      }
-      if(bb){this.lastSpin=type;this.lastSpinType=type+'SPIN';}
-    }
-    if(type==='I'){
-      // I-spin: キックあり＋着地で検出
-      if(!kicked)return;
-      const iShape=this.getShape(type,rot,null);
-      let atBottom=false;
-      outer:for(let r=0;r<iShape.length;r++)for(let c=0;c<iShape[r].length;c++){
-        if(!iShape[r][c])continue;
-        const ny=this.current.y+r+1;
-        if(ny>=ROWS+HIDDEN||(ny>=0&&this.board[ny]?.[this.current.x+c])){atBottom=true;break outer;}
-      }
-      if(atBottom){this.lastSpin='I';this.lastSpinType='ISPIN';}
-    }
+    // S/Z/L/J/Iの緩い判定は廃止（完全固定のみ。上の分岐でreturn済み）
   }
 
   // 180°回転（Aキー）: kick付きで試行、スピン判定はlockPiece時に行う
@@ -4514,27 +4823,31 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       const kicks180=[[0,0],[-1,0],[1,0],[0,1],[-1,1],[1,1]];
       for(const[kx,ky]of kicks180){
         const t={...base,x:base.x+kx,y:base.y+ky};
-        if(this.isValid(t)){this.current=t;this.lastSpin='180';this.lastSpinType='SPIN180';this._wasRotated=true;this._wasKicked=true;this._noteRotation(2);this._updateLockAfterMove();SFX.rotate();
-          renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);
+        if(this.isValid(t)){
+          this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(2);
+          this._updateLockAfterMove();SFX.rotate();
+          this.checkSpin(0,0,true);
+          if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
           return true;}
       }
       return false;
     }
 
-    // 通常ピース: SRS+ 180°kick テーブル (Iミノは対角も含む)
+    // 通常ピース: 180°kickテーブル（J,L,S,T,Zはユーザー指定テーブル。Iは対角も含む）
+    const key180=`${oldRot}->${newRot}`;
     const kicks180={
       'O':[[0,0]],
       'I':[[0,0],KICK_I_180[oldRot]],
-    }[this.current.type]||[[0,0],[1,0],[-1,0],[0,1],[1,1],[-1,1]];
+    }[this.current.type]||KICK180_JLSTZ[key180]||[[0,0],[1,0],[-1,0],[0,1],[1,1],[-1,1]];
     const base={...this.current,rotation:newRot};
     for(const[kx,ky]of kicks180){
       const t={...base,x:base.x+kx,y:base.y+ky};
       if(this.isValid(t)){
-        this.current=t;this.lastSpin='180';this.lastSpinType='SPIN180';this._wasRotated=true;this._wasKicked=true;
+        this.current=t;this._wasRotated=true;this._wasKicked=true;
         this._noteRotation(2);
         this._updateLockAfterMove();SFX.rotate();
-        renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);
-        renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);
+        this.checkSpin(0,0,true);
+        if(this.lastSpin){renderer&&renderer.triggerAfterimage(prePiece,preShape,this.lastSpinType);renderer&&renderer.onSpinRotateSparkle(this.current,this.lastSpinType);}
         return true;
       }
     }
@@ -4561,6 +4874,14 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this._diceFreezeStart=performance.now();
     this._diceEffectBlocks = effectBlocks || [];
     try{SFX.dice&&SFX.dice();}catch(e){}
+    // 凍結中は毎フレーム再描画しないと残像が動かない（画面が止まって見える）
+    if(this._diceFreezeRaf){cancelAnimationFrame(this._diceFreezeRaf);}
+    const tick=()=>{
+      if(!this._diceFrozen()){this._diceFreezeRaf=null;renderer&&renderer.drawBoard();return;}
+      renderer&&renderer.drawBoard();
+      this._diceFreezeRaf=requestAnimationFrame(tick);
+    };
+    this._diceFreezeRaf=requestAnimationFrame(tick);
   }
   _diceFrozen(){
     return (this._diceFreezeUntil||0)>performance.now();
@@ -4570,7 +4891,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     if(!this.current) return false;
     if(this._diceFrozen()) return false;
     if(this.isValid(this.current,dx,0)){
-      this.current.x+=dx;this.lastSpin=null;this._wasKicked=false;this._wasMoved=true;this._updateLockAfterMove();SFX.move();
+      this.current.x+=dx;this.lastSpin=null;this.lastSpinType=null;this._wasRotated=false;this._wasKicked=false;this._wasMoved=true;this._updateLockAfterMove();SFX.move();
       return true;
     } else {
       renderer&&renderer.onWallBump(dx);
@@ -4584,14 +4905,14 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this._lockResetCount=(this._lockResetCount||0)+1;
       // 15回リセットしたら強制ロック
       if(this._lockResetCount>=15){this.cancelLock();this.lockPiece();return;}
-      clearTimeout(this.lockTimer);this.lockTimer=null;this._lockHalf=false;this.startLockTimer();
+      this.lockTimer=null;this._lockPending=false;this._lockHalf=false;this.startLockTimer();
     }
   }
 
   softDrop(){
     if(!this.current) return false;
     if(this._diceFrozen()) return false;
-    if(this.isValid(this.current,0,1)){this.current.y++;this.score+=1;return true;}
+    if(this.isValid(this.current,0,1)){this.current.y++;this.score+=1;this.lastSpin=null;this.lastSpinType=null;this._wasRotated=false;this._wasKicked=false;return true;}
     else{this._lockHalf=true;this.startLockTimer();return false;}
   }
 
@@ -4600,28 +4921,58 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     let d=0;while(this.isValid(this.current,0,1)){this.current.y++;d++;}
     this.score+=d*2;SFX.hardDrop();
     renderer&&renderer.onHardDrop(d);
+    const _hdShape=this._getShapeForPiece(this.current);
+    try{renderer&&renderer.onHardDropAfterimage({...this.current},d,_hdShape);}catch(e){console.error('[FX afterimage]',e);}
+    this._skipLockAfterimage=true;
     ReplayRecorder.record('hard_drop',{dropped:d,pieceType:this.current.type,pieceX:this.current.x,startY:this.current.y-d});
     this.lockPiece();
   }
 
-  ghostY(){let gy=this.current.y;while(this.isValid({...this.current,y:gy+1}))gy++;return gy;}
+  _boardHash(){
+    if(this._boardHashCache!==null && !this._boardDirty)return this._boardHashCache;
+    const b=this.board||[];
+    let h=0x811c9dc5;
+    for(let r=0;r<b.length;r++){
+      const row=b[r];
+      if(!row){h=(h*31+7)|0;continue;}
+      for(let c=0;c<row.length;c++){
+        const v=row[c];
+        h=(h*33+((typeof v==='number')?(v+11):(v?v.charCodeAt(0)+c:1)))|0;
+      }
+      h=(h*31+(row.some(x=>x==='G'||x==='R')?5:3))|0;
+    }
+    h=h|0;
+    this._boardHashCache=h;
+    return h;
+  }
+
+  ghostY(){
+    // 現在ミノの状態と盤面ハッシュに基づいてゴースト位置をキャッシュ
+    const key=this.current.x+'|'+this.current.y+'|'+this.current.rotation+'|'+this.current.type+'|'+(this.current.customShape?'c':'')+'|'+this._boardHash();
+    if(this._ghostYCache===key)return this._ghostYCacheVal;
+    let gy=this.current.y;while(this.isValid({...this.current,y:gy+1}))gy++;
+    this._ghostYCache=key;this._ghostYCacheVal=gy;
+    return gy;}
 
   startLockTimer(){
-    if(this.lockTimer)return;
+    if(this._lockPending)return;
     this.lockStartTime=performance.now();
     let base;
-    if(myHasMod('freefall')){
-      const pieces=this._freefallPieces||0;
-      base=Math.max(250, 500 - Math.floor((_qpMyAlt||0) / 50) * 10);
+    const _lh=Math.max(0,_qpMyAlt||0);
+    const _lv=Math.min(10,_lh/165); // 1650m超ではロック遅延は減少しない
+    if(myHasMod('gravity')){
+      base=Math.round((31-_lv-Math.max(0,_lv-5))*1000/60);
+    } else if(myHasMod('freefall')){
+      base=Math.round((26-_lv-Math.min(_lv,5))*1000/60);
     } else {
       base=this._lockHalf?Math.min(this.lockDelay,500):this.lockDelay;
     }
     const ffRed=0;
     const delay=Math.max(40,base-ffRed); // ロック遅延はリセットで減衰させない（15回リセットで強制設置）
     this._lockDelayActual=delay;
-    this.lockTimer=setTimeout(()=>{if(!this.isValid(this.current,0,1))this.lockPiece();},delay);
+    this._lockPending=true; // setTimeout廃止: updateGravityのループ内で判定（タイマージッター排除）
   }
-  cancelLock(){if(this.lockTimer){clearTimeout(this.lockTimer);this.lockTimer=null;this.lockStartTime=null;}}
+  cancelLock(){if(this._lockPending){this._lockPending=false; this.lockTimer=false;}}
 
   lockPiece(){
     if(this.locking)return;
@@ -4648,11 +4999,10 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this._b2bCancelRemain = this.b2bCount || 0;
     // Re-evaluate spin at lock time (at current position)
     if(this._wasRotated){
-      const _prev180=this.lastSpin==='180';
-      // 水平移動でスピンがクリアされた場合のみ再評価
-      if(!this.lastSpin)this.checkSpin(0,0,this._wasKicked||false);
-      // Preserve SPIN180 if 3-corner / other spin didn't trigger
-      if(_prev180&&!this.lastSpin){this.lastSpin='180';this.lastSpinType='SPIN180';}
+      // ロック時の最終位置で再評価（「上に動ける→キャンセル」は廃止：
+      // 左右下が封鎖されていれば上に空きがあってもスピン成立）
+      this.checkSpin(0,0,this._wasKicked||false);
+      if(this.lastSpin){renderer&&renderer.onSpinTilt(0);renderer&&renderer.triggerAfterimage(this.current,this._getShapeForPiece(this.current),this.lastSpinType);}
     } else {
       this.lastSpin=null;this.lastSpinType=null;
     }
@@ -4710,14 +5060,19 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       const ny=this.current.y+r,nx=this.current.x+c;
       if(ny>=0&&ny<ROWS+HIDDEN&&nx>=0&&nx<cols){this.board[ny][nx]=this.current.type;_placedCells.push({x:nx,y:ny});}
     }
-    renderer&&renderer.onLockStar&&renderer.onLockStar(_placedCells);
+    this._boardDirty=true;
+    this._ghostYCache=null;
+    try{renderer&&renderer.onLockStar&&renderer.onLockStar(_placedCells);}catch(e){console.error('[FX lockStar]',e);}
+    // 設置したブロックの残像（ブロック色・ブラー）
+    if(!this._skipLockAfterimage){try{renderer&&renderer.triggerAfterimage(this.current,shape,null);}catch(e){console.error('[FX afterimage]',e);}}
+    this._skipLockAfterimage=false;
     const isMini = spinType && spinType.startsWith('MINI');
     if(wasSpin){
       // スピン時にも四芒星を出す（設置セル）
       if(_placedCells&&_placedCells.length)renderer&&renderer.onLockStar&&renderer.onLockStar(_placedCells);
       SFX.spinLock();
       playNoise(0.025,0.5,2500);
-      socket.emit('spin_effect',{spinType});ReplayRecorder.record('spin_effect',{spinType});renderer&&renderer.onSpinSparkle(this._lockX,this._lockY,this._lockType,spinType);
+      socket.emit('spin_effect',{spinType});ReplayRecorder.record('spin_effect',{spinType});try{renderer&&renderer.onSpinSparkle(this._lockX,this._lockY,this._lockType,spinType);}catch(e){console.error('[FX spin]',e);}
     }
     else SFX.lock();
     this.clearLines();
@@ -4742,6 +5097,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     if(!this._undoStack||this._undoStack.length===0)return false;
     const s=this._undoStack.pop();
     this.board=s.board.map(r=>[...r]);
+    this._boardDirty=true;
+    this._ghostYCache=null;
     this.garbageQueue=s.garbageQueue.map(g=>({...g}));
     this.score=s.score;this.lines=s.lines;this.level=s.level;
     this.ren=s.ren;this.combo=s.combo;this.b2b=s.b2b;this.b2bCount=s.b2bCount;
@@ -4761,6 +5118,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   resetBoard(){
     const cols=getGameCols();
     this.board=Array(ROWS+HIDDEN).fill(0).map(()=>Array(cols).fill(0));
+    this._boardDirty=true;
+    this._ghostYCache=null;
     this.garbageQueue=[];
     this._qpRiseQueue=null;
     this._undoStack=[];
@@ -4843,6 +5202,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
             this.board[r][c] = 0; // 行の内容は消すが、行自体は残す（上のラインを浮かせたままにする）
           }
         }
+        this._boardDirty=true;
+        this._ghostYCache=null;
         this._diceFreeze(DICE_FREEZE_MS, effectBlocks);
         
         // 1.15秒後にボードを崩落させる
@@ -4854,6 +5215,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           while(this.board.length>ROWS+HIDDEN&&this.board[0].every(c=>c===0))this.board.shift();
           this._anchorHardDuoPermanent();
           this._anchorPenaltyRows();
+          this._boardDirty=true;
+          this._ghostYCache=null;
           renderer&&renderer.drawBoard();
         }, DICE_FREEZE_MS);
       } else {
@@ -4862,6 +5225,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         const desc=[...cleared].sort((a,b)=>b-a);
         for(const idx of desc)this.board.splice(idx,1);
         for(let i=0;i<count;i++)this.board.unshift(Array(getGameCols()).fill(0));
+        this._boardDirty=true;
+    this._ghostYCache=null;
 
         // 空行のみトリム、ロック済みセルは保持
         while(this.board.length>ROWS+HIDDEN&&this.board[0].every(c=>c===0))this.board.shift();
@@ -4892,7 +5257,14 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         const isNonTSpin=isSpin&&!isTSpin&&count>0;
         if(isTSpin&&!isMini) baseAttack={1:2,2:4,3:6}[count]||0;
         else if(isTSpin&&isMini) baseAttack={1:1,2:1}[count]||0;
-        else if(isNonTSpin) baseAttack=({1:0,2:1,3:2,4:3}[count]||count-1);
+        else if(isNonTSpin){
+          // Warlock/AllSpin MOD: T以外のスピンもフルスピン（T-spin相当の火力）
+          baseAttack=(myHasMod('allspin')||myHasMod('warlock'))?({1:2,2:4,3:6}[count]||count):({1:0,2:1,3:2,4:3}[count]||count-1);
+        }
+        else if(puyotetMode){
+          // puyotetMode: 小〜中火力を底上げ（Single=1〜Quad=4。1行=おじゃま5個相当のため）
+          baseAttack=Math.min(4,count);
+        }
         else baseAttack={1:0,2:1,3:2,4:3}[count]||0;
       }
 
@@ -4917,7 +5289,12 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       let warlockB2bProtected=0; // Warlock: B2B+2 は後段の半減で目減りしないよう保護
       if(season1Mode){
         this._b2bBreakHoles3 = 0;
-        if(isB2Bable) attack += this.getSeason1B2BBonus(this.b2bCount);
+        if(isB2Bable){
+          // B2Bボーナスは「今回の消去で更新後のカウント」基準（旧実装は更新前カウント→最初の2連鎖でボーナス0）
+          const _b2bStep=colorClear?3:1;
+          const _newB2b=this.b2b?this.b2bCount+_b2bStep:Math.max(1,_b2bStep);
+          attack += this.getSeason1B2BBonus(_newB2b);
+        }
       } else if(puyotetMode){
         if(isB2B) attack += 1;
       } else {
@@ -4938,11 +5315,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
 
       // ── PC bonus ──────────────────────────────────────────────
       if (allClear) {
-        if (season1Mode || puyotetMode) {
-          attack = 5; // season1/puyotet: fixed 5
-        } else {
-          attack += 5; // 5段 + tetris firepower stacks
-        }
+        attack = 5; // パーフェクトクリア: 5ライン（全モード共通）
       }
 
       // ── Time-based firepower multiplier（通常ルームのみ。QPでは適用しない） ──
@@ -4971,27 +5344,6 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
 
       // ── 全モード共通: ゴミを消したら1ラインボーナス(相手へ送信) ──
       if(garbageCountInClear > 0) attack += 1;
-
-      // ── Rock MOD: 受けた穴なしゴミ(R)をシールドとして消費 ──
-      if(myHasMod('rock')){
-        // 盤面上の穴なしゴミ(R)行数を底から連続カウント
-        let rockRows=0;
-        for(let r=this.board.length-1;r>=0;r--){
-          if(this.board[r]&&this.board[r].every(c=>c==='R')) rockRows++;
-          else break;
-        }
-        if(rockRows>0){
-          // 消費(除去)する青ライン数 = floor(攻撃値/2)+1（上限は現在の青ライン数）
-          const consume=Math.floor(attack/2)+1;
-          const remove=Math.min(consume,rockRows);
-          this._removeRockGarbage(remove);
-          // 消した青ライン数だけ相手に攻撃を送る
-          attack = remove;
-        } else {
-          // 青ラインがない場合は攻撃なし
-          attack = 0;
-        }
-      }
 
       // ── Bomb mode: 爆弾の行を全消去 + 下方向へ連鎖 ──────────
       // 先にbombCellの行インデックスを補正 (remove/unshift後)
@@ -5048,8 +5400,10 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       attack += bombAttack;
 
       // ── Garbage Cancellation ────────────────────────────────────
-      // 相殺: Pendingのゴミ（queue全体）を対象にする
-      let cancelPower = attack;
+      // 相殺: Pendingのゴミ（queue全体）を対象にする（windup中でもキューに入ったガベージは相殺可能）
+      // ── MOD: ダブルガベージ/ラストスタンド ── 相殺力2倍（同じ攻撃で2倍のゴミ行を相殺）
+      const _cancelMult=(myHasMod('doubleGarbage'))?2:1;
+      let cancelPower = attack*_cancelMult; // 相殺力（ゴミ行換算）
       // 到着が近い順（readyAtが小さい順）に相殺
       this.garbageQueue.sort((a,b)=>a.readyAt-b.readyAt);
       for(let i=0;i<this.garbageQueue.length&&cancelPower>0;i++){
@@ -5058,20 +5412,22 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         cancelPower-=canCancel;
       }
       this.garbageQueue=this.garbageQueue.filter(g=>g.lines>0);
-      // 相殺に使われたライン数
-      const cancelledByGarbage = attack - cancelPower;
+      // 相殺したゴミ行数
+      const cancelledByGarbage = attack*_cancelMult - cancelPower;
       this._lastCancelledByGarbage = cancelledByGarbage;
       if(cancelledByGarbage>0 && renderer && typeof renderer.onGarbageCancelled==='function'){
         renderer.onGarbageCancelled(cancelledByGarbage);
       }
-      // 送信される攻撃は相殺後の残り
-      attack=cancelPower;
-
-      // ── MOD: Warlock ── 送る攻撃は半分(B2B解除時以外)。B2B+2ボーナスは半減から保護する
-      if(myHasMod('warlock') && !(wasB2B && !isB2Bable && count>0)){
-        const _protect=Math.min(warlockB2bProtected, attack);
-        attack=Math.ceil((attack-_protect)/2)+_protect;
+      // 相殺数字は自盤面のミノ位置から即時表示（部分相殺でも確実に出す）
+      if(cancelledByGarbage>0 && renderer && typeof renderer.showOwnCancelNumber==='function'){
+        try{renderer.showOwnCancelNumber(cancelledByGarbage,this._lockX,this._lockY);}catch(e){}
       }
+      // 相殺に消費した攻撃 = 相殺ゴミ行数/倍率（切り上げ）。残りが送信攻撃
+      attack=Math.max(0, attack - Math.ceil(cancelledByGarbage/_cancelMult));
+      this._lastAttackSent=attack; // 直近の攻撃値（彷徨う粒子などの発動条件用）
+
+      // ── MOD: Warlock ── 攻撃半減は廃止（1倍に戻す）。B2B+2ボーナスは従来どおり加算済み
+      // （旧: attack=Math.ceil((attack-_protect)/2)+_protect）
 
       // ── Tower MOD: 階層上昇は「攻撃したミノライン分」をそのまま加算 ──
       if(myHasMod('tower') && attack>0){
@@ -5085,16 +5441,14 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         attack=Math.max(0,Math.round(attack*towerFactor));
       }
 
-      // ── 2秒以内に送信したライン数の合計が6ライン以上: 置いたミノの位置から魚眼レンズの波紋が全体に広がる ──
+      // ── 1.5秒以内に送信したライン数の累計が6ライン以上: 魚眼レンズ+白リング ──
+      // （showAttackBadge 側でも累積カウントするため、ここではリプルのみ発火）
       if(attack>0&&renderer&&renderer.onBigAttackRipple){
         const nowMs=performance.now();
-        if(!renderer._rippleWindowStart)renderer._rippleWindowStart=nowMs;
-        // 2秒以上ライン消しが無ければ、滞留分をリセット
-        if(nowMs-renderer._rippleWindowStart>=2000)renderer._rippleWindowCount=0;
-        // ライン消しごとに2秒タイマーをリセット（合計カウントは保持してまた溜まる）
+        if(!renderer._rippleWindowStart||nowMs-renderer._rippleWindowStart>=1500)renderer._rippleWindowCount=0;
         renderer._rippleWindowStart=nowMs;
         renderer._rippleWindowCount=(renderer._rippleWindowCount||0)+attack;
-        if(renderer._rippleWindowCount>=6){
+        if(renderer._rippleWindowCount>=10){
           renderer._rippleWindowCount=0;
           renderer.onBigAttackRipple(attack,this._lockX,this._lockY,this._lockType,this._lockRot);
         }
@@ -5133,9 +5487,21 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         if(this.b2bCount>1) SFX.b2b();
       }
       else{
-        this.b2bCount=0;this.b2b=false;
+        this.b2bCount=0;this.b2b=false;this._wlB2bPieceN=0;
         if(wasB2B && !season1Mode && renderer) renderer.onB2BBreak(prevB2bCount);
       }
+      // ── MOD: Warlock ── B2B4以上の間は7ミノ設置ごとにB2B+1
+      if(myHasMod('warlock')&&this.b2b&&this.b2bCount>=4){
+        this._wlB2bPieceN=(this._wlB2bPieceN||0)+1;
+        if(this._wlB2bPieceN>=7){
+          this._wlB2bPieceN=0;
+          this.b2bCount++;
+          if(renderer){renderer._b2bCount=this.b2bCount;}
+          try{renderer&&renderer.updateB2bBadge();}catch(e){}
+        }
+      }
+      // B2B等の盤面状態変化を即時送信（相手表示を最新に保つ）
+      try{this._emitBoardUpdate();}catch(e){}
 
       const pts=this.calcScore(count,isTSpin,isMini,isB2B,this.combo);
       this.score+=pts;this.lines+=count;this.level=Math.floor(this.lines/10)+1;
@@ -5148,7 +5514,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         this.batchComboBuffer = 0;
       }
 
-      if(attack>0||fortyLineMode||cheeseMode){
+      if(attack>0||cancelledByGarbage>0||fortyLineMode||cheeseMode){
         const lineClearAtk = Math.max(0, attack - bombAttack);
         if(lineClearAtk > 0) this.totalAttackSent += lineClearAtk;
         if(lineClearAtk > 0 && typeof quickPlayMode!=='undefined' && quickPlayMode) qpSteamSendBoost(lineClearAtk);
@@ -5156,9 +5522,10 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       }
       // ── MOD: Snow ── 送ったライン数に応じて盤面を広げる（描画の再構築は非同期で行う）
       this._checkSnowGrow();
-      // 相手に視覚エフェクトを送信
+      // 相手に視覚エフェクトを送信（clearRows: 消した行のインデックス。相手側で正確な位置にパーティクルを出す）
       const lcEv={count,spinType,isB2B:isB2B||false,b2bCount:this.b2bCount,ren:this.ren,allClear,colorClear,attack,
-        lockX:this._lockX,lockY:this._lockY,lockType:this._lockType,lockRot:this._lockRot};
+        lockX:this._lockX,lockY:this._lockY,lockType:this._lockType,lockRot:this._lockRot,
+        clearRows:(Array.isArray(cleared)?cleared:[]).slice(0,8)};
       socket.emit('line_clear_effect',lcEv);
       ReplayRecorder.record('line_clear_effect',lcEv);
       qpMissionEvent({type:'clear',count,spinType,isMini,pieceType:this._lockType,rotation:this._lockRot,lockX:this._lockX,lockY:this._lockY,ren:this.ren,b2bCount:this.b2bCount,allClear,colorClear,attack,garbageCleared:garbageCountInClear,cancelled:cancelledByGarbage,holdPiece:this.holdPiece,holdUsed:this.holdUsed,moved:this._wasMoved,rotated:this._wasRotated});
@@ -5171,7 +5538,11 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       if(isSpin&&isTSpin)SFX.tspin();
       if(allClear)SFX.allClear();
 
-      renderer&&renderer.onLineClear(cleared,count,spinType,isB2B,this.combo,this.ren,allClear,attack,this.b2bCount,cancelledByGarbage);
+      try{renderer&&renderer.onLineClear(cleared,count,spinType,isB2B,this.combo,this.ren,allClear,attack,this.b2bCount,cancelledByGarbage);}catch(e){console.error('[FX lineClear]',e);}
+      // ライン消去後はゴミの競り上がりをストップ。
+      // 0.1秒ごとのせり上がり(QP/LastStand)中に消した場合は0.4秒間停止する
+      const _rising=!!((this._qpRiseQueue&&this._qpRiseQueue.length)||(this._lsRiseQueue&&this._lsRiseQueue.length));
+      this._risePauseUntil=performance.now()+(_rising?200:100);
     } else {
       // Bomb mode: ライン消去なし、爆弾の行を全消去 + 下連鎖
       let bombAttack = 0;
@@ -5212,6 +5583,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
               this.board.unshift(Array(cols).fill(0));
             }
           }
+          this._boardDirty=true;
+          this._ghostYCache=null;
           renderer&&renderer.onBombExplode(bombExplodedCells);
           socket.emit('lines_cleared',{attack:bombAttack,bombDefuse:true});
         }
@@ -5238,6 +5611,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         this.board.shift();
         this.board.push(garbageRow);
       }
+      this._boardDirty=true;
+      this._ghostYCache=null;
     }
 
     // ── Durable Garbage: 耐久値减少 → 通常ゴミに変換 ──
@@ -5309,8 +5684,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         }
       }
     } else if(count===0){
-      // ── Warlock: スピン消去なし → 2行送信 + B2B+1 ──
-      if(myHasMod('warlock') && this.lastSpin && this.lastSpin!=='180'){
+      // ── Warlock: スピン消去なし → 2行送信 + B2B+1（180°スピンもスピン判定に含める） ──
+      if(myHasMod('warlock') && this.lastSpin){
         socket.emit('warlock_spin',{lockX:this._lockX||0,lockY:this._lockY||0,lockType:this._lockType||'',lockRot:this._lockRot||0});
         this.b2bCount++;
         this.b2b=true;
@@ -5361,6 +5736,18 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     const _boostLines=_noCancelledXp?Math.max(0,_linesCleared-_cancelledLines):_linesCleared;
     if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&_boostLines>0&&!this._pendingGameOver){
       qpLocalClearBoost(_boostLines);
+      // 白い+Nポップもサーバー応答を待たず即表示（送ったラインから推定。正確な値はqp_updateで反映）
+      if(!_qpDropMode){
+        const _atk=(typeof attack==='number')?attack:0;
+        const _mLines=(roomSettings&&roomSettings.duoHard)?Math.floor(_atk/2):((roomSettings&&roomSettings.duoOn)?Math.ceil(_atk/2):_atk);
+        const _mul=1+((Math.max(1,Math.min(11,(typeof qpMyLevel!=='undefined'?qpMyLevel:1)|0))-1)/5);
+        const _est=Math.round(_mLines*_mul*10)/10;
+        if(_est>0.4){
+          _qpMBounce=1;
+          _qpLastLocalGainMs=performance.now();
+          if(qpDuoGainActive())qpDuoPushGain(_est,'me');else qpPushGain(_est);
+        }
+      }
     }
     // CLUTCH: 上部ギリギリでラインを消して初めてクラッチ
     // ── Defeat notification (just a message, no game over) ──
@@ -5369,6 +5756,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       if(this._defeatCallback) this._defeatCallback('win');
     }
     this._clutchSpawnBoost=(wasInDanger&&_linesCleared>0)?10:0;
+    this._boardDirty=true;
+    this._ghostYCache=null;
     this.spawnPiece();
     this._clutchSpawnBoost=0;
     if(wasInDanger&&_linesCleared>0&&this.alive&&!this._pendingGameOver){
@@ -5380,7 +5769,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     // ゲームオーバー判定: pendingGameOverまたはスポーン失敗
     if(!this.alive||this._pendingGameOver||hadPendingGO){
       this.alive=false;this._pendingGameOver=false;
-      if(this._badholeCheck){clearInterval(this._badholeCheck);this._badholeCheck=null;}
+      this._stopPermanentRise&&this._stopPermanentRise();
+    if(this._diceFreezeRaf){cancelAnimationFrame(this._diceFreezeRaf);this._diceFreezeRaf=null;}
+    if(this._badholeCheck){clearInterval(this._badholeCheck);this._badholeCheck=null;}
       this._destroyTower();
       if(!isOfflineSolo){socket.emit('game_over',{totalAttackSent:this.totalAttackSent,totalGarbageReceived:this.totalGarbageReceived,pieceCount:this.pieceCount,elapsedMs:performance.now()-this.startTime});_enterSpectateOnDeath();}renderer&&renderer.onGameOver();_offlineSoloGameOverAutoReturn();
     }
@@ -5429,7 +5820,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   _applyGarbageAnimated(armed,total){
     // 穴位置でグループ化
     const groups=[];
-    const em=_qpHardDuoEvent&&_qpHardDuoEvent.messiness;
+    const em=(_qpHardDuoEvent&&(_qpHardDuoEvent.until||0)>Date.now())?_qpHardDuoEvent.messiness:null;
     const hardSer=(quickPlayMode&&em!==undefined&&em!==null)?Math.max(0,1-em/100):null;
     for(const chunk of armed){
       const col=(chunk.helmet&&chunk.holeBase!==undefined)?chunk.holeBase:(chunk.holeCol!==undefined?chunk.holeCol:Math.floor(Math.random()*getGameCols()));
@@ -5467,9 +5858,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
             holeCol=this._puyoHoleCol(g.col, cols);
           }else if(this._lastGarbageHoleCol>=0&&Math.random()<g.seriality){
             holeCol=this._lastGarbageHoleCol;
-          }else if(hardSer!==null){
-            holeCol=Math.floor(Math.random()*cols);
           }else{
+            // シリアリティ判定に外れた行はチャンク指定列（サーバーが確率計算済み）に従う。
+            // ここでランダム列にすると二重ばらけになり設定確率以上に荒れる。
             holeCol=g.col;
           }
           row[holeCol]=0;
@@ -5554,6 +5945,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   // Puyoからのゴミ用: 直前の穴(および左右1列)に重ならないランダム穴を返す
   _applyReadyGarbage(){
     const now=performance.now();
+    // ライン消去後0.1秒の競り上がり停止
+    if(this._risePauseUntil&&now<this._risePauseUntil)return;
     const armed=this.garbageQueue.filter(g=>g.readyAt<=now);
     if(armed.length===0)return;
     // コンボ中はゴミを適用しない（次のロックまで待つ）
@@ -5561,7 +5954,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     // Last Stand: せり上がり中は次のゴミを出現させない（終わるまで待つ）
     if(this._lsRiseQueue&&this._lsRiseQueue.length>0)return;
     this.garbageQueue=this.garbageQueue.filter(g=>g.readyAt>now);
-    const cap=(slowMode&&!puyotetMode)?1:(puyotetMode?8:10);
+    const cap=(slowMode&&!puyotetMode)?1:(puyotetMode?8:(fourWideMode?4:10));
     let linesToAdd=0;
     const backToQueue=[];
     const lsRows=[]; // Last Stand: 0.2秒ごとに1段ずつ適用する行
@@ -5605,12 +5998,11 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
           if(g.end){
             row.fill(0);
           }
-          // ── Bad Hole: 4~6個の穴を開ける（最低1マスは埋める） ──
+          // ── Bad Hole: 網目模様（ゴミ・穴を交互に、行ごとにずらして配置） ──
           else if(g.badHole){
-            const nh=Math.min(cols-1, 4+Math.floor(Math.random()*3));
-            const cells=[...Array(cols).keys()];
-            for(let k=cells.length-1;k>0;k--){const j=Math.floor(Math.random()*(k+1));const t=cells[k];cells[k]=cells[j];cells[j]=t;}
-            for(let k=0;k<nh;k++)row[cells[k]]=0;
+            this._badholeMeshN=(this._badholeMeshN||0)+1;
+            const off=(this._badholeMeshN%2);
+            for(let c=0;c<cols;c++){ if((c+off)%2===0)row[c]=0; }
           }else if(g.messy){
             const hc=Math.floor(Math.random()*cols);
             row[hc]=0;
@@ -5695,6 +6087,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     const applyOne=()=>{
       const q=this._qpRiseQueue;
       if(!q||q.length===0){this._qpRiseQueue=null;return;}
+      // ライン消去後0.1秒の競り上がり停止
+      if(this._risePauseUntil&&performance.now()<this._risePauseUntil){setTimeout(applyOne,40);return;}
       const row=q.shift();
       this._pushRow(row);this.board.shift();
       this.totalGarbageReceived++;
@@ -5717,6 +6111,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   // 永久ブロック(X)を最下段(床)に固定し、通常ゴミはその上に出現する。
   // 'X' は絶対に一番下(床)で固定され、通常ゴミは 'X' の直上に居座る。
   _pushRow(row){
+    this._boardDirty=true; // ゴミ行追加で盤面を再描画
+    this._ghostYCache=null;
     this.board.push(row);
     if(this._towerPermanent>0)this._anchorTowerPermanent();
     if(this._qpPermanentGarbage>0)this._anchorHardDuoPermanent();
@@ -5732,6 +6128,35 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     }
     if(pRows.length===0)return;
     this.board.push(...pRows);
+  }
+
+  // 永久ゴミ('R')を1段ずつ1秒間隔で盤面へ出現させる（全モード共通）
+  _queuePermanentRise(n){
+    if(!(n>0))return;
+    this._qpPermanentGarbage=(this._qpPermanentGarbage||0)+n;
+    this._permanentRiseCount=(this._permanentRiseCount||0)+n;
+    if(this._permanentRiseTimer)return;
+    const step=()=>{
+      this._permanentRiseTimer=null;
+      if(!this.alive||!(this._permanentRiseCount>0)){this._permanentRiseCount=0;return;}
+      const cols=getGameCols();
+      const row=Array(cols).fill('R');
+      row._qpPermanent=true;
+      this.board.push(row);
+      this.board.shift();
+      this._permanentRiseCount--;
+      if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
+      this._anchorHardDuoPermanent();
+      this._boardDirty=true;
+    this._ghostYCache=null;
+      try{renderer&&renderer.onGarbageRowAdded&&renderer.onGarbageRowAdded(1);}catch(e){}
+      if(this._permanentRiseCount>0)this._permanentRiseTimer=setTimeout(step,1000);
+    };
+    this._permanentRiseTimer=setTimeout(step,50);
+  }
+  _stopPermanentRise(){
+    if(this._permanentRiseTimer){clearTimeout(this._permanentRiseTimer);this._permanentRiseTimer=null;}
+    this._permanentRiseCount=0;
   }
 
   _anchorHardDuoPermanent(){
@@ -5762,68 +6187,13 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
     this.board.splice(insertAt,0,...xRows);
   }
 
+  // 消去時の直角三角形パーティクル（薄い白・小さめ・10個・飛び散る）
   // Last Stand: せり上がり中の未適用ゴミを、消したライン数分だけ相殺（減らす）
   _cancelLastStandRise(n){
     if(!this._lsRiseQueue||n<=0)return 0;
     const removed=Math.min(n,this._lsRiseQueue.length);
     this._lsRiseQueue.splice(0,removed);
     return removed;
-  }
-
-  // Last Stand: 7秒時点の蓄積ライン数で拡張モード(マーク数・投入タイミング)を決定
-  _evalLastStandTier(){
-    if(!this.alive){this._lsAccWinStart=null;this._lsAccLines=0;this._lsFromId=null;this._lsMarkCount=0;this._lsCarryLines=0;this._lsCarryFromId=null;return;}
-    const n=this._lsAccLines;
-    // 投入開始 = 7秒時点から+3秒(10秒)。20ライン以上は+4秒(11秒)
-    let delay=3000;
-    this._lsMarkCount=0;
-    if(n>=20){this._lsMarkCount=2;delay=4000;}
-    else if(n>=10){this._lsMarkCount=1;}
-    this._lsFlushAt=this._lsAccWinStart+7000+delay;
-    const wait=Math.max(0,this._lsFlushAt-performance.now());
-    this._lsAccTimer=setTimeout(()=>this._flushLastStandWindow(),wait);
-  }
-
-  // Last Stand: 溜めたラインをキューへ投入する。
-  // 拡張時は 4+4+余り に再構成し0.2秒間隔で、通常時は送られたまま一括投入。
-  // 穴は窓ごとに1つだけ（全部同じ穴 → 綺麗になる）。block MOD保持時は一括出現。
-  _flushLastStandWindow(){
-    if(this._lsAccTimer){clearTimeout(this._lsAccTimer);this._lsAccTimer=null;}
-    if(!this.alive){this._lsAccWinStart=null;this._lsAccLines=0;this._lsFromId=null;this._lsMarkCount=0;this._lsFlushAt=0;this._lsCarryLines=0;this._lsCarryFromId=null;return;}
-    const n=this._lsAccLines;
-    if(n>0){
-      const holeCol=(this._lsHoleCol!==undefined&&this._lsHoleCol!==null)?this._lsHoleCol:Math.floor(Math.random()*getGameCols());
-      const block=myHasMod('block');
-      if(this._lsMarkCount>=1){
-        // 拡張: 4+4+余り に再構成して0.2秒間隔で投入
-        const sizes=[4,4,Math.max(0,n-8)];
-        let t=0;
-        for(const s of sizes){
-          if(s<=0)continue;
-          this.garbageQueue.push({lines:s,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000+t,holeCol,holes3:0,laststandConsecutive:true,block});
-          t+=200;
-        }
-      }else{
-        // 通常: 送られたまま一括投入(2秒後から出現準備完了)
-        this.garbageQueue.push({lines:n,fromId:this._lsFromId||'laststand',readyAt:performance.now()+2000,holeCol,holes3:0,laststandConsecutive:true,block});
-      }
-    }
-    this._lsAccLines=0;
-    this._lsAccWinStart=null;
-    this._lsFromId=null;
-    this._lsMarkCount=0;
-    this._lsFlushAt=0;
-    this._lsHoleCol=undefined;
-    // 拡張マーク後に送られてきたラインは現在の窓に含めず、次の窓へ持ち越す（即座に次の窓を開始）
-    if(this._lsCarryLines>0){
-      this._lsAccWinStart=performance.now();
-      this._lsAccLines=this._lsCarryLines;
-      this._lsFromId=this._lsCarryFromId||null;
-      this._lsCarryLines=0;
-      this._lsCarryFromId=null;
-      this._lsHoleCol=Math.floor(Math.random()*getGameCols());
-      this._lsAccTimer=setTimeout(()=>this._evalLastStandTier(),7000);
-    }
   }
 
   // Rock MOD: 底から n 段の穴なしゴミ(R)行を除去（盤面長を保つ）
@@ -5842,6 +6212,7 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       if(this.current){this.current.y=Math.min(ROWS+HIDDEN-1,this.current.y+1);this._garbagePushY=Math.max(0,this._garbagePushY-1);}
       removed++;
     }
+    if(removed>0){this._boardDirty=true;this._ghostYCache=null;}
     return removed;
   }
 
@@ -5882,6 +6253,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.board.push(row);this.board.shift();
       if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-1);this._garbagePushY++;}
       this._towerPermanent++;
+      this._boardDirty=true;
+      this._ghostYCache=null;
       this._emitBoardUpdate&&this._emitBoardUpdate();
     }
     while(this._towerPermanent>target){
@@ -5898,6 +6271,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.board.unshift(Array(cols).fill(0));      // 長さを保つために非表示段へ空行を補充
       if(this.current){this.current.y=Math.min(ROWS+HIDDEN-1,this.current.y+1);this._garbagePushY=Math.max(0,this._garbagePushY-1);}
       this._towerPermanent--;
+      this._boardDirty=true;
+      this._ghostYCache=null;
       this._emitBoardUpdate&&this._emitBoardUpdate();
     }
     this._anchorTowerPermanent();
@@ -6001,12 +6376,63 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       const newHoles=new Set(positions.slice(0,holes));
       for(const i of positions)row[i]=newHoles.has(i)?0:'G';
     }
+    this._boardDirty=true;
+    this._ghostYCache=null;
   }
 
   queueGarbage(lines,fromId,holes3,targetMod,holeCol,duoHard,seriality,fromPuyo,modList){
     // 受信側MOD判定: サーバーから来たMOD配列（複数可）を優先し、無ければ先頭MOD文字列のみ
     const _ml=Array.isArray(modList)?modList.filter(m=>m&&m!=='none'):((targetMod&&targetMod!=='none')?[targetMod]:[]);
     const has=m=>_ml.includes(m);
+    // ── MOD: Rock ── 完全仕様変更: ゴミは即盤面に出現（キューに溜まらない）。
+    // 一度に出るのは最大10ライン。10以上は3秒後に余りを10ライン以内で出す（以降繰り返し）。
+    // キューを経由しないため相殺は発生しない。全行穴なし('R')。
+    if(has('rock')){
+      const pushRows=(n,baseHole,ser)=>{
+        const cols=getGameCols();
+        for(let i=0;i<n;i++){
+          let hc;
+          if(this._lastGarbageHoleCol>=0&&Math.random()<ser){hc=this._lastGarbageHoleCol;}
+          else{hc=(baseHole!==undefined&&baseHole!==null)?baseHole:Math.floor(Math.random()*cols);}
+          hc=Math.max(0,Math.min(cols-1,hc|0));
+          const row=Array(cols).fill('G'); // 通常のゴミ（穴あり）
+          row[hc]=0;
+          this._lastGarbageHoleCol=hc;
+          this.board.push(row);
+          this.board.shift();
+        }
+        this.totalGarbageReceived+=n;
+        if(this.current){this.current.y=Math.max(-HIDDEN,this.current.y-n);this._garbagePushY+=n;}
+        this._boardDirty=true;
+    this._ghostYCache=null;
+        try{renderer&&renderer.onGarbageApplied&&renderer.onGarbageApplied(n);}catch(e){}
+        try{renderer&&renderer.onGarbageRowAdded&&renderer.onGarbageRowAdded(n);}catch(e){}
+        SFX&&SFX.garbage&&SFX.garbage();
+      };
+      // 穴のばらけ方: 通常キューと同じ（シリアリティで前の穴に追従・外れたら配送の穴列）
+      const rser=(seriality===undefined||seriality===null)?0.3:Math.max(0,Math.min(1,seriality));
+      const rbase=(holeCol!==undefined&&holeCol!==null)?holeCol:Math.floor(Math.random()*getGameCols());
+      let rest=lines|0;
+      const first=Math.min(10,Math.max(0,rest));
+      if(first>0){pushRows(first,rbase,rser);rest-=first;}
+      if(rest>0){
+        this._rockPending=(this._rockPending||0)+rest;
+        if(!this._rockTimer){
+          const schedule=()=>{
+            this._rockTimer=setTimeout(()=>{
+              this._rockTimer=null;
+              if(!this.alive||!(this._rockPending>0))return;
+              const n=Math.min(10,this._rockPending);
+              this._rockPending-=n;
+              pushRows(n,rbase,rser);
+              if(this._rockPending>0)schedule();
+            },3000);
+          };
+          schedule();
+        }
+      }
+      return;
+    }
     // バッチコンボ: 蓄積バッファからゴミを相殺
     if(batchComboMode && this.batchComboBuffer > 0){
       const canCancel=Math.min(lines,this.batchComboBuffer);
@@ -6038,26 +6464,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       this.garbageQueue.push({lines,fromId,readyAt,holeCol,holes3:holes3||0,block:true});
       return;
     }
-    // ── MOD: Last Stand (受ける側) ── 10秒間ためる。7秒時点で10ライン以上なら拡張(再構成+マーク) ──
-    if(has('laststand')){
-      if(this._lsAccWinStart==null){
-        this._lsAccWinStart=performance.now();
-        this._lsAccLines=0;
-        this._lsFromId=fromId;
-        this._lsMarkCount=0;
-        // 穴位置は窓ごとに1つだけ決める（以降のゴミも同じ穴 → 綺麗になる／矢印表示も正確）
-        this._lsHoleCol=Math.floor(Math.random()*getGameCols());
-        this._lsAccTimer=setTimeout(()=>this._evalLastStandTier(),7000);
-      }
-      // 拡張マーク発動後は現在の窓を凍結（増えない）。その間に来たラインは次の窓へ持ち越す
-      if(this._lsMarkCount>=1){
-        this._lsCarryLines+=lines*3;
-        if(this._lsCarryFromId===null)this._lsCarryFromId=fromId;
-      }else{
-        this._lsAccLines+=lines*3;
-      }
-      return;
-    }
+    // ── MOD: Last Stand (受ける側) ── 3倍はサーバー側で適用済み。
+    // 専用の10秒蓄積windupは廃止し、QP標準の保留/警告windupに統一。
     // ── MOD: Bad Hole (受ける側) ── 攻撃半減(サーバー側)・一度に最大2段・穴5~7個・出現2秒
     if(has('badhole')){
       lines=Math.min(lines,2);
@@ -6185,6 +6593,8 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       ROWS++;
     }
     this._snowGrowStep=step;
+    this._boardDirty=true;
+    this._ghostYCache=null;
     _snowRebuildRenderer();
     try{
       if(typeof addChatSystem==='function'&&document.getElementById('chat-messages'))addChatSystem(`❄ SNOW — 盤面が ${getGameCols()}×${ROWS} に広がった`);
@@ -6192,7 +6602,9 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
   }
 
   hold(){
+    this._nextDirty=true;this._holdDirty=true; // HOLD/NEXTが変わった
     if(this._diceFrozen()) return;
+    if(myHasMod('helmet'))return; // Helmet MOD: ホールド使用不可
     if(this.holdUsed)return;
     this.holdUsed=true;
     const type=this.current.type;
@@ -6261,8 +6673,12 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
       msPerDrop=1000/(g*60);
     }
 
-    // ── MOD: Gravity (自プレイヤー) ── 置いたブロック数ぶん1.1倍ずつ落下速度アップ
-    if(myHasMod('gravity'))msPerDrop/=Math.max(1,this._gravityMult||1);
+    // ── MOD: Gravity (自プレイヤー) ── 高度に応じた重力（0.5 + h(h+165)/544500 [row/s]）
+    // 高度は自分のm（クライム高度）。drop modeの降下高度(_qpMyAlt)ではなくmそのものを使う
+    if(myHasMod('gravity')){
+      const gh=Math.max(0,(typeof qpMyDisplayM==='number')?qpMyDisplayM:(qpMyLastServerM||0));
+      msPerDrop=1000/(0.5+gh*(gh+165)/544500);
+    }
     
     // ── MOD: サイコロ ── 重力はデフォルトのまま（レベルや高度で速くならない）
     if(myHasMod('dice')){
@@ -6291,9 +6707,16 @@ this.current=t;this._wasRotated=true;this._wasKicked=true;this._noteRotation(dir
         while(this.isValid(this.current,0,1))this.current.y++;
         this._lockHalf=false;this.startLockTimer();
       }
-      else if(this.isValid(this.current,0,1))this.current.y++;
+      else if(this.isValid(this.current,0,1)){this.current.y++;this.lastSpin=null;this.lastSpinType=null;this._wasRotated=false;this._wasKicked=false;}
       else{this._lockHalf=false;this.startLockTimer();}
     }
+  // ロック遅延判定: ゲームループ同期（processDAS直後に実行される）
+  if(this._lockPending){
+    if(performance.now()-this.lockStartTime>=this._lockDelayActual){
+      this._lockPending=false;this.lockTimer=null;
+      if(!this.isValid(this.current,0,1))this.lockPiece();
+    }
+  }
   }
 
   _updateSoftDrop(dt){
@@ -6349,6 +6772,25 @@ function _snowRebuildRenderer(){
 }
 const ABOVE_BOARD=CELL*2; // 枠は可視エリア上2マス分
 
+// ── 内部論理ステップ ──
+// 描画はディスプレイのリフレッシュレート(rAF=60fps等)に制限されるが、
+// ゲームロジック(DAS/ARR・重力・ソフトドロップ)は設定のmaxFPSに同期した内部レートで回す。
+// 60fpsディスプレイでも設定144fpsなら1描画フレームあたり2〜3サブステップ実行される。
+let _logicStepCounter=0; // 内部論理fps計測用（実際に実行されたステップ数）
+function makeLogicRunner(fn){
+  let acc=0;
+  return (rawDt)=>{
+    // フレーム数単位のDAS/ARR/DCD設定は描画フレームカウント前提のため従来どおり1ステップで処理
+    if(settings.dasDelayUnit==='frames'||settings.arrIntervalUnit==='frames'||settings.dcdDelayUnit==='frames'){fn(rawDt);_logicStepCounter++;return;}
+    // 設定のmaxFPSに内部論理を同期（ディスプレイのリフレッシュレートに制限されない）
+    const step=1000/Math.max(30,settings.maxFPS||144);
+    acc+=rawDt;
+    let steps=0;
+    while(acc>=step&&steps<16){acc-=step;fn(step);_logicStepCounter++;steps++;}
+    if(steps>=16)acc=0; // 極端な遅延時は蓄積を破棄
+  };
+}
+
 function initGame(players,bagSeed){
   puyoGameState = null; // reset puyo state
   _allspinConsecType=null;_allspinConsecCount=0; // reset AllSpin penalty
@@ -6361,8 +6803,8 @@ function initGame(players,bagSeed){
   const container=document.getElementById('pixi-container');
   container.innerHTML='';
   const W=container.clientWidth||window.innerWidth,H=container.clientHeight||window.innerHeight;
-  const res=settings.quality==='minimum'||settings.quality==='low'?1:settings.quality==='medium'?1.5:settings.quality==='ultra'?2.5:2;
-  gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:true,antialias:settings.quality!=='minimum'&&settings.quality!=='low',resolution:res,autoDensity:true});
+  const _dpr=Math.max(1,window.devicePixelRatio||1);
+  gameApp=new PIXI.Application({width:W,height:H,backgroundColor:0x030712,backgroundAlpha:1,transparent:(typeof _bgImageUrl!=='undefined'&&!!_bgImageUrl),powerPreference:'high-performance',antialias:settings.quality==='high'||settings.quality==='ultra',resolution:Math.min(_dpr,2),autoDensity:true});
   gameApp.ticker.maxFPS = settings.maxFPS||144;
   container.appendChild(gameApp.view);
   _applyBgImage();
@@ -6378,14 +6820,16 @@ function initGame(players,bagSeed){
   let lastTime=performance.now();
   let lastEmit=0;
   const EMIT_INTERVAL=50; // 50ms = 20fps で現在ミノ位置を送信
+  const runLogic=makeLogicRunner((dt)=>{processDAS(dt);gameState.updateGravity(dt);});
   _addGameTicker(()=>{
     const now=performance.now();
     const rawDt=Math.min(now-lastTime,100);
     lastTime=now;
     if(gameState&&gameState.alive){
+      // 入力→反映レイテンシ: イベント発生後、最初の描画フレームまでの時間
+      if(window._inputEventAt){window._lastInputLatency=now-window._inputEventAt;window._inputEventAt=0;}
       _gameFrameCount++;
-      processDAS(rawDt);
-      gameState.updateGravity(rawDt);
+      runLogic(rawDt);
       // 現在ミノ位置を定期的にリアルタイム送信
       if(now-lastEmit>=EMIT_INTERVAL){
         lastEmit=now;
@@ -7013,28 +7457,27 @@ function initFortyLineGame(players, bagSeed) {
     if (renderer._modeOverlaySubText) { renderer._modeOverlaySubText.text = '00:00.0'; renderer._modeOverlaySubText.visible = true; }
   }
 
-  // タイマー更新ループ
-  fortyLineTimer = setInterval(() => {
-    if (!fortyLineMode || !gameState || !gameState.alive) return;
-    _updateFortyLineUI();
-  }, 16);
+  // タイマー更新はゲームticker内で16ms間隔に統合（setInterval廃止）
+  fortyLineTimer = null;
 
   // ゲームループ
   let lastTime = performance.now();
   let lastEmit = 0;
+  let lastUi = 0;
   const EMIT_INTERVAL = 50;
+  const runLogic = makeLogicRunner((dt)=>{processDAS(dt);gameState.updateGravity(dt);});
   _addGameTicker(() => {
     const now = performance.now();
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
-      processDAS(rawDt);
-      gameState.updateGravity(rawDt);
+      runLogic(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
         gameState._emitCurrentPiece();
       }
     }
+    if (now - lastUi >= 16 && gameState && gameState.alive) { lastUi = now; _updateFortyLineUI(); }
     renderer && renderer.update(rawDt * ANIM_SPEED);
   });
 }
@@ -7061,20 +7504,28 @@ function _updateFortyLineUI() {
   const secs = Math.floor((elapsed % 60000) / 1000);
   const tenths = Math.floor((elapsed % 1000) / 100);
   if (renderer && renderer._modeOverlayText) {
-    renderer._modeOverlayText.text = String(remaining).padStart(2, '0');
+    const _remStr=String(remaining).padStart(2, '0');
+    if(renderer._modeOverlayText.text!==_remStr)renderer._modeOverlayText.text = _remStr;
     const a = _getOverlayAlpha();
     const aHi = Math.min(255, Math.round(parseInt(a,16)*1.5)).toString(16).padStart(2,'0');
     const fillCol = remaining <= 10 ? `#ff006e${aHi}` : remaining <= 20 ? `#ffffff${aHi}` : `#ffffff${a}`;
-    renderer._modeOverlayText.style = new PIXI.TextStyle({
-      fontFamily: 'Orbitron, sans-serif',
-      fontSize: Math.round(BOARD_W * 0.55),
-      fill: fillCol,
-      fontWeight: '900',
-      align: 'center',
-    });
+    const _mst=renderer._modeOverlayText;
+    if(_mst._lastFill!==fillCol||!_mst._style){
+      _mst._lastFill=fillCol;
+      if(!_mst._style)_mst._style=new PIXI.TextStyle({
+        fontFamily: 'Orbitron, sans-serif',
+        fontSize: Math.round(BOARD_W * 0.55),
+        fill: fillCol,
+        fontWeight: '900',
+        align: 'center',
+      });
+      else{_mst._style.fontSize=Math.round(BOARD_W * 0.55);_mst._style.fill=fillCol;}
+      _mst.style=_mst._style;
+    }
     renderer._modeOverlayText.anchor.set(0.5);
     if (renderer._modeOverlaySubText) {
-      renderer._modeOverlaySubText.text = `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}.${tenths}`;
+      const _subStr = `${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}.${tenths}`;
+      if(renderer._modeOverlaySubText.text!==_subStr)renderer._modeOverlaySubText.text = _subStr;
     }
   }
   // クライアント側で即座にタイマー停止（サーバー応答待ちなしで遅延ゼロ）
@@ -7163,6 +7614,7 @@ function initCheeseGame(players, bagSeed) {
     while (gameState.board.length > ROWS + HIDDEN && gameState.board[0].every(c => c === 0)) {
       gameState.board.shift();
     }
+    gameState._boardDirty = true;
   }
 
   _createCheeseUI();
@@ -7175,27 +7627,26 @@ function initCheeseGame(players, bagSeed) {
     if (renderer._modeOverlaySubText) { renderer._modeOverlaySubText.text = 'HANDS: 0'; renderer._modeOverlaySubText.visible = true; }
   }
 
-  // タイマー更新ループ
-  cheeseTimer = setInterval(() => {
-    if (!cheeseMode || !gameState || !gameState.alive) return;
-    _updateCheeseUI();
-  }, 16);
+  // タイマー更新はゲームticker内で16ms間隔に統合（setInterval廃止）
+  cheeseTimer = null;
 
   let lastTime = performance.now();
   let lastEmit = 0;
+  let lastUi = 0;
   const EMIT_INTERVAL = 50;
+  const runLogic = makeLogicRunner((dt)=>{processDAS(dt);gameState.updateGravity(dt);});
   _addGameTicker(() => {
     const now = performance.now();
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
-      processDAS(rawDt);
-      gameState.updateGravity(rawDt);
+      runLogic(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
         gameState._emitCurrentPiece();
       }
     }
+    if (now - lastUi >= 16 && gameState && gameState.alive) { lastUi = now; _updateCheeseUI(); }
     renderer && renderer.update(rawDt * ANIM_SPEED);
   });
 }
@@ -7213,20 +7664,28 @@ function _updateCheeseUI() {
   const secs = Math.floor((elapsed % 60000) / 1000);
   const tenths = Math.floor((elapsed % 1000) / 100);
   if (renderer && renderer._modeOverlayText) {
-    renderer._modeOverlayText.text = String(remaining).padStart(2, '0');
+    const _remStr=String(remaining).padStart(2, '0');
+    if(renderer._modeOverlayText.text!==_remStr)renderer._modeOverlayText.text = _remStr;
     const a = _getOverlayAlpha();
     const aHi = Math.min(255, Math.round(parseInt(a,16)*1.5)).toString(16).padStart(2,'0');
     const fillCol = remaining <= 10 ? `#ff006e${aHi}` : remaining <= 20 ? `#ffffff${aHi}` : `#ffffff${a}`;
-    renderer._modeOverlayText.style = new PIXI.TextStyle({
-      fontFamily: 'Orbitron, sans-serif',
-      fontSize: Math.round(BOARD_W * 0.55),
-      fill: fillCol,
-      fontWeight: '900',
-      align: 'center',
-    });
+    const _mst=renderer._modeOverlayText;
+    if(_mst._lastFill!==fillCol||!_mst._style){
+      _mst._lastFill=fillCol;
+      if(!_mst._style)_mst._style=new PIXI.TextStyle({
+        fontFamily: 'Orbitron, sans-serif',
+        fontSize: Math.round(BOARD_W * 0.55),
+        fill: fillCol,
+        fontWeight: '900',
+        align: 'center',
+      });
+      else{_mst._style.fontSize=Math.round(BOARD_W * 0.55);_mst._style.fill=fillCol;}
+      _mst.style=_mst._style;
+    }
     renderer._modeOverlayText.anchor.set(0.5);
     if (renderer._modeOverlaySubText) {
-      renderer._modeOverlaySubText.text = `HANDS: ${cheeseHandCount}  ${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}.${tenths}`;
+      const _subStr = `HANDS: ${cheeseHandCount}  ${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}.${tenths}`;
+      if(renderer._modeOverlaySubText.text!==_subStr)renderer._modeOverlaySubText.text = _subStr;
     }
   }
   if (remaining <= 0 && cheeseTimer) {
@@ -7312,26 +7771,25 @@ function initBlitzGame(players, bagSeed) {
   }, 120500); // 120.5秒（サーバーより少し遅らせる）
   // タイムアウトIDをグローバルに保持してblitz_endで解除できるように
   window._blitzClientTimeout = _blitzClientTimeout;
-  blitzTimer = setInterval(() => {
-    if (!blitzMode || !gameState || !gameState.alive) return;
-    _updateBlitzUI();
-  }, 16);
+  blitzTimer = null;
 
   let lastTime = performance.now();
   let lastEmit = 0;
+  let lastUi = 0;
   const EMIT_INTERVAL = 50;
+  const runLogic = makeLogicRunner((dt)=>{processDAS(dt);gameState.updateGravity(dt);});
   _addGameTicker(() => {
     const now = performance.now();
     const rawDt = Math.min(now - lastTime, 100);
     lastTime = now;
     if (gameState && gameState.alive) {
-      processDAS(rawDt);
-      gameState.updateGravity(rawDt);
+      runLogic(rawDt);
       if (now - lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
         gameState._emitCurrentPiece();
       }
     }
+    if (now - lastUi >= 16 && gameState && gameState.alive) { lastUi = now; _updateBlitzUI(); }
     renderer && renderer.update(rawDt * ANIM_SPEED);
   });
 }
@@ -7349,20 +7807,28 @@ function _updateBlitzUI() {
   const mins = Math.floor(remaining / 60000);
   const secs = Math.floor((remaining % 60000) / 1000);
   if (renderer && renderer._modeOverlayText) {
-    renderer._modeOverlayText.text = `${mins}:${String(secs).padStart(2,'0')}`;
+    const _timeStr = `${mins}:${String(secs).padStart(2,'0')}`;
+    if(renderer._modeOverlayText.text!==_timeStr)renderer._modeOverlayText.text = _timeStr;
     const a = _getOverlayAlpha();
     const aHi = Math.min(255, Math.round(parseInt(a,16)*1.5)).toString(16).padStart(2,'0');
     const fillCol = remaining < 10000 ? `#ff006e${aHi}` : remaining < 30000 ? `#ffffff${aHi}` : `#ffffff${a}`;
-    renderer._modeOverlayText.style = new PIXI.TextStyle({
-      fontFamily: 'Orbitron, sans-serif',
-      fontSize: Math.round(BOARD_W * 0.42),
-      fill: fillCol,
-      fontWeight: '900',
-      align: 'center',
-    });
+    const _mst=renderer._modeOverlayText;
+    if(_mst._lastFill!==fillCol||!_mst._style){
+      _mst._lastFill=fillCol;
+      if(!_mst._style)_mst._style=new PIXI.TextStyle({
+        fontFamily: 'Orbitron, sans-serif',
+        fontSize: Math.round(BOARD_W * 0.42),
+        fill: fillCol,
+        fontWeight: '900',
+        align: 'center',
+      });
+      else{_mst._style.fontSize=Math.round(BOARD_W * 0.42);_mst._style.fill=fillCol;}
+      _mst.style=_mst._style;
+    }
     renderer._modeOverlayText.anchor.set(0.5);
     if (renderer._modeOverlaySubText) {
-      renderer._modeOverlaySubText.text = gameState ? gameState.score.toLocaleString() : '0';
+      const _scoreStr = gameState ? gameState.score.toLocaleString() : '0';
+      if(renderer._modeOverlaySubText.text!==_scoreStr)renderer._modeOverlaySubText.text = _scoreStr;
     }
   }
   // クライアント側で即座にタイマー停止（遅延ゼロ）
@@ -7763,11 +8229,8 @@ function openReplayViewer(replayData, mode) {
   container.innerHTML = '';
   const W = container.clientWidth || window.innerWidth;
   const H = container.clientHeight || window.innerHeight;
-  const res = settings.quality === 'minimum' || settings.quality === 'low' ? 1 :
-              settings.quality === 'medium' ? 1.5 : settings.quality === 'ultra' ? 2.5 : 2;
-  gameApp = new PIXI.Application({ width: W, height: H, backgroundColor: 0x030712, backgroundAlpha: 1, transparent: true, antialias: true, resolution: res, autoDensity: true });
-  gameApp.ticker.maxFPS = settings.maxFPS||144;
-  container.appendChild(gameApp.view);
+  const _dpr = Math.max(1, window.devicePixelRatio || 1);
+  gameApp = new PIXI.Application({ width: W, height: H, backgroundColor: 0x030712, backgroundAlpha: 1, transparent: (typeof _bgImageUrl!=='undefined'&&!!_bgImageUrl), powerPreference: 'high-performance', antialias: settings.quality==='high'||settings.quality==='ultra', resolution: Math.min(_dpr,2), autoDensity: true });
   _applyBgImage();
 
   // ダミーのゲーム状態（レンダラー用）
@@ -7876,6 +8339,8 @@ function openReplayViewer(replayData, mode) {
         // 自分のボード更新
         if (gameState) {
           gameState.board = data.board.map(r => [...r]);
+          gameState._boardDirty = true;
+          gameState._ghostYCache = null;
           if (data.currentPiece) gameState.current = { ...data.currentPiece };
           if (data.nextPieces) gameState.nextQueue = data.nextPieces;
           if (data.holdPiece !== undefined) gameState.holdPiece = data.holdPiece;
@@ -8124,7 +8589,7 @@ function _replayB2bBreak(rend, b2bCount) {
   if (rend._popB2bBadge) rend._popB2bBadge();
   // 「脱力」: ボードが一瞬下にドロップしてゆっくり戻る
   // + 白い放電ライン
-  if (rend._breakB2bLightning) rend._breakB2bLightning();
+  if (rend._breakB2bLightning) rend._breakB2bLightning(b2bCount);
 
   // ボード全体を下に「落とす」視覚効果
   if (rend.boardWrap) {
@@ -8357,13 +8822,13 @@ function initAllSpinGame(players, bagSeed) {
   let lastTime = performance.now();
   let lastEmit = 0;
   const EMIT_INTERVAL = 50;
+  const runLogic=makeLogicRunner((dt)=>{processDAS(dt);gameState.updateGravity(dt);});
   _addGameTicker(()=>{
     const now = performance.now();
     const rawDt = Math.min(now-lastTime, 100);
     lastTime = now;
     if(gameState && gameState.alive) {
-      processDAS(rawDt);
-      gameState.updateGravity(rawDt);
+      runLogic(rawDt);
       if(now-lastEmit >= EMIT_INTERVAL) {
         lastEmit = now;
         gameState._emitCurrentPiece();
@@ -8561,46 +9026,168 @@ const _RIPPLE_FRAG=`
   }
 `;
 
-function _buildRippleFilter(quality){
+function _buildRippleFilter(quality,res){
   const f=new PIXI.Filter(undefined,_RIPPLE_FRAG,{
     uCenter:[0.5,0.5],uTime:_OP_RIPPLE_DURATION/1000+1,uDuration:_OP_RIPPLE_DURATION/1000,
     uSpeed:39,uRadius:16,uAmp:0.05,uSpread:0.12,uMaxDist:0.72
   });
   f.padding=24;
-  // 描画負荷対策: ultra以外は半分解像度でレンダリング
-  f.resolution=(quality==='ultra')?1:0.5;
+  // フィルタ解像度はレンダラに合わせる（低解像度FBのアップスケールが暗転の原因）
+  f.resolution=res||1;
   return f;
 }
 
 // 相手盤面コンテナへ波紋フィルタを用意する（初回のみ構築・常時適用で黒フラッシュ防止）
+// パーティクル全体の出力率（0〜2）。PARTICLE EFFECTS=OFFなら常に0
+// windup警告UIの八角形ポリゴン（SVG準拠・外周）
+// フィルム風カラー: 彩色を黒多めに混ぜたカラフルパレットからランダム選択
+function _fxFilmColor(){
+  const base=[0xff4081,0x00e5ff,0xffd600,0x69f0ae,0xff6d00,0xd500f9,0x448aff];
+  const c=base[Math.floor(Math.random()*base.length)];
+  const r=Math.round(((c>>16)&255)*0.55), g=Math.round(((c>>8)&255)*0.55), b=Math.round((c&255)*0.55);
+  return (r<<16)|(g<<8)|b;
+}
+// 四芒星のパスを描く
+function _fxDrawStar4(g,sz){
+  g.moveTo(0,-sz);g.lineTo(sz*0.28,-sz*0.28);g.lineTo(sz,0);g.lineTo(sz*0.28,sz*0.28);
+  g.lineTo(0,sz);g.lineTo(-sz*0.28,sz*0.28);g.lineTo(-sz,0);g.lineTo(-sz*0.28,-sz*0.28);
+  g.closePath();
+}
+// ── FX用の基本形状テクスチャキャッシュ（起動後に1回だけ生成・以降は使い回し） ──
+// 1粒ごとの new PIXI.Graphics() をやめ、tint/scale/alpha/rotation付きSpriteで表現することで
+// バッチングを効かせ・GC負荷を下げる
+const _fxTexCache={};
+function fxTexture(kind){
+  let tex=_fxTexCache[kind];
+  if(tex)return tex;
+  const S=48,cx=S/2,r=S*0.42;
+  const cv=document.createElement('canvas');cv.width=S;cv.height=S;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#fff';
+  if(kind==='circle'){ctx.beginPath();ctx.arc(cx,cx,r,0,Math.PI*2);ctx.fill();}
+  else if(kind==='square'){const s=S*0.84;ctx.fillRect((S-s)/2,(S-s)/2,s,s);}
+  else if(kind==='tri'){ctx.beginPath();ctx.moveTo(0,S*0.92);ctx.lineTo(S*0.92,S*0.92);ctx.lineTo(0,S*0.08);ctx.closePath();ctx.fill();}
+  else if(kind==='glow'){
+    const g=ctx.createRadialGradient(cx,cx,1,cx,cx,r);
+    g.addColorStop(0,'rgba(255,255,255,1)');g.addColorStop(0.4,'rgba(255,255,255,0.55)');g.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(cx,cx,r,0,Math.PI*2);ctx.fill();
+  }
+  else if(kind==='asteroid'){
+    ctx.beginPath();
+    for(let k=0;k<=16;k++){const t=(k/16)*Math.PI*2;
+      const px=cx+r*Math.pow(Math.cos(t),3),py=cx+r*Math.pow(Math.sin(t),3);
+      if(k===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}
+    ctx.closePath();ctx.fill();
+  }
+  else if(kind==='star4'){
+    ctx.beginPath();
+    for(let i=0;i<8;i++){const ang=-Math.PI/2+i*Math.PI/4;const rr=i%2===0?r:r*0.32;
+      const px=cx+Math.cos(ang)*rr,py=cx+Math.sin(ang)*rr;
+      if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}
+    ctx.closePath();ctx.fill();
+  }
+  else if(kind==='ring'){
+    ctx.strokeStyle='#fff';ctx.lineWidth=3;
+    ctx.beginPath();ctx.arc(cx,cx,r,0,Math.PI*2);ctx.stroke();
+  }
+  else if(kind&&kind.indexOf('smoke')===0){
+    // 煙の塊（白): 2〜3個の楕円ブロブ+薄い芯を焼き込み。色はtintで表現
+    const variant=parseInt(kind.slice(5),10)||0;
+    const rnd=[0.37,0.53,0.71];
+    const numBlobs=2+(variant%2);
+    for(let b=0;b<numBlobs;b++){
+      const a2=(0.5+((variant*7+b*3)%10)/10)*Math.PI*2;
+      const ox=cx+Math.cos(a2)*r*0.5, oy=cx+Math.sin(a2)*r*0.35;
+      const rx=r*(0.45+((variant*5+b*7)%10)/18), ry=rx*(0.55+((variant*3+b*11)%10)/22);
+      const gg=ctx.createRadialGradient(ox,oy,1,ox,oy,rx);
+      gg.addColorStop(0,'rgba(255,255,255,0.85)');gg.addColorStop(0.6,'rgba(255,255,255,0.45)');gg.addColorStop(1,'rgba(255,255,255,0)');
+      ctx.fillStyle=gg;
+      ctx.save();ctx.translate(ox,oy);ctx.scale(1,ry/rx);ctx.translate(-ox,-oy);
+      ctx.beginPath();ctx.arc(ox,oy,rx,0,Math.PI*2);ctx.fill();ctx.restore();
+      void rnd;
+    }
+    const gg2=ctx.createRadialGradient(cx,cx,1,cx,cx,r*0.32);
+    gg2.addColorStop(0,'rgba(255,255,255,0.35)');gg2.addColorStop(1,'rgba(255,255,255,0)');
+    ctx.fillStyle=gg2;ctx.beginPath();ctx.arc(cx,cx,r*0.32,0,Math.PI*2);ctx.fill();
+  }
+  tex=PIXI.Texture.from(cv);
+  _fxTexCache[kind]=tex;
+  return tex;
+}
+// パーティクル同時数の上限（超過分は updateParticlesEtc 内で古い粒から解放）
+const FX_PARTICLE_MAX=160;
+// 汎用スプライトプール（モジュールレベル: どのレンダラでも共用）
+// プールから破棄済みオブジェクトをスキップして取り出す（盤面破棄等で巻き込まれた欠陥エントリの排除）
+function poolPopValid(pool,itemKey){
+  while(pool&&pool.length){
+    const it=pool.pop();
+    if(!it)continue;
+    if(itemKey){const o=it[itemKey];if(o&&!o.destroyed)return it;continue;}
+    if(!it.destroyed)return it;
+  }
+  return null;
+}
+function fxPoolAcquire(pool,kind,parent,tint,blendMode){
+  let sp=poolPopValid(pool);
+  if(!sp)sp=new PIXI.Sprite(fxTexture('circle'));
+  const tex=fxTexture(kind);
+  if(sp.texture!==tex)sp.texture=tex;
+  sp.anchor.set(0.5);
+  sp.visible=true;sp.alpha=1;sp.scale.set(1);sp.rotation=0;
+  sp.blendMode=blendMode!==undefined?blendMode:PIXI.BLEND_MODES.NORMAL;
+  if(tint!==undefined)sp.tint=tint;
+  (parent).addChild(sp);
+  return sp;
+}
+function fxPoolRelease(pool,sp){
+  if(!sp||sp.destroyed)return; // 破棄済みスプライトはプールに入れない
+  try{if(sp.parent)sp.parent.removeChild(sp);}catch(e){}
+  sp.visible=false;
+  if(pool&&pool.length<400)pool.push(sp);
+}
+
+const _QP_WARN_OCT_P=[[0,-38],[11.1,-26.9],[26.9,-26.9],[26.9,-11.1],[38,0],[26.9,11.1],[26.9,26.9],[11.1,26.9],[0,38],[-11.1,26.9],[-26.9,26.9],[-26.9,11.1],[-38,0],[-26.9,-11.1],[-26.9,-26.9],[-11.1,-26.9]];
+
+function fxRate(){
+  if(settings.particles==='off')return 0;
+  const a=(settings.particleAmount==null?100:+settings.particleAmount||0)/100;
+  return Math.max(0,Math.min(2,a));
+}
+
 function _opRippleEnsure(d,cont,bw,bh){
   if(!cont)return false;
   if(d._opRippleFilter)return true;
-  const f=_buildRippleFilter(settings.quality);
+  const res=(window.renderer&&window.renderer.app&&window.renderer.app.renderer)?(window.renderer.app.renderer.resolution||1):1;
+  const f=_buildRippleFilter(settings.quality,res);
   const pad=48;
+  // 盤面本体(0,0)-(bw,bh)のワールド座標でフィルタ領域を決める
   const tl=cont.toGlobal(new PIXI.Point(0,0));
   const br=cont.toGlobal(new PIXI.Point(bw,bh));
   d._opRippleArea=new PIXI.Rectangle(tl.x-pad,tl.y-pad,(br.x-tl.x)+pad*2,(br.y-tl.y)+pad*2);
   d._opRippleFilter=f;
+  f.uniforms.uAmp=0; // 平常時は波紋なし
   cont.filterArea=d._opRippleArea;
-  cont.filters=[f];
+  d._opRippleCont=cont; // アニメ中のみ有効化（アイドル時の毎フレームシェーダパス回避）
   return true;
 }
 
 // 相手盤面レンズ波紋を発火（中心: ロック位置があればそこ、なければ盤面中央）
 function _opRippleLaunch(d,cont,bw,bh,cellLocal,lockX,lockY){
   if(!d||settings.quality==='minimum')return;
-  if(d._opRippleActive)return;
   if(!_opRippleEnsure(d,cont,bw,bh))return;
   const a=d._opRippleArea;
   let gx,gy;
   if(lockX!=null&&lockY!=null&&cellLocal){
-    const cLoc=new PIXI.Point((lockX+0.5)*cellLocal,(lockY-HIDDEN+0.5)*cellLocal);
-    const g=cont.toGlobal(cLoc);
-    gx=g.x;gy=g.y;
+    // ロック位置の割合からフィルタ領域内の盤面部分へマッピング
+    const _pad=48;
+    const cols=(typeof getGameCols==='function')?getGameCols():10;
+    const rowsLocal=bh/(cellLocal||1);
+    const bw2=a.width-_pad*2, bh2=a.height-_pad*2;
+    gx=a.x+_pad+((lockX+0.5)/cols)*bw2;
+    gy=a.y+_pad+((lockY-HIDDEN+0.5)/rowsLocal)*bh2;
   }else{
-    const tl=cont.toGlobal(new PIXI.Point(0,0));
-    gx=tl.x+bw*0.5;gy=tl.y+bh*0.5;
+    gx=a.x+a.width/2;
+    gy=a.y+a.height/2;
   }
   const uv=[Math.max(0.001,Math.min(0.999,(gx-a.x)/a.width)),Math.max(0.001,Math.min(0.999,(gy-a.y)/a.height))];
   const f=d._opRippleFilter;
@@ -8608,7 +9195,11 @@ function _opRippleLaunch(d,cont,bw,bh,cellLocal,lockX,lockY){
   f.uniforms.uTime=0;
   f.uniforms.uAmp=0.05*((settings.rippleStrength??100)/100);
   f.uniforms.uSpeed=39*((settings.rippleSpeed??100)/100);
+if(d._opRippleCont&&!d._opRippleCont.filters)d._opRippleCont.filters=[f]; // 発火時に有効化
   d._opRippleActive=true;d._opRippleT=0;
+  // 魚眼位置から白リングを放出（自分の盤面と同じ演出）。
+  // 注意: renderer は let 宣言のため window.renderer には存在しない（旧実装は常に undefined でリングが出ていなかった）
+  try{ if(typeof renderer!=='undefined'&&renderer&&renderer._spawnFisheyeRings)renderer._spawnFisheyeRings(gx,gy); }catch(e){}
 }
 
 // 相手盤面波紋の進み更新（1フレームごとに全相手分）
@@ -8616,10 +9207,16 @@ function _opRippleUpdateAll(opData,dt){
   if(settings.quality==='minimum')return;
   for(const pid in opData){
     const d=opData[pid];
-    if(!d||!d._opRippleActive||!d._opRippleFilter)continue;
-    d._opRippleT+=dt;
-    d._opRippleFilter.uniforms.uTime=d._opRippleT/1000;
-    if(d._opRippleT>=_OP_RIPPLE_DURATION)d._opRippleActive=false;
+    if(!d||!d._opRippleFilter)continue;
+    if(d._opRippleActive){
+      d._opRippleT+=dt;
+      d._opRippleFilter.uniforms.uTime=d._opRippleT/1000;
+      if(d._opRippleT>=_OP_RIPPLE_DURATION){
+        d._opRippleActive=false;
+        d._opRippleFilter.uniforms.uAmp=0;
+if(d._opRippleCont)d._opRippleCont.filters=null; // オフスクリーン描画停止
+      }
+    }
   }
 }
 
@@ -8655,11 +9252,37 @@ class GameRenderer{
     // B2Bバッジ初期化 (buildSideUI後に呼ばれるので存在チェック)
     if(this.b2bBadgeCont)this.b2bBadgeCont.visible=false;
     // 煙エフェクト（危機状態）
-    this._smokeParticles=[];this._smokeTick=0;
+this._smokeParticles=[];this._smokeTick=0;
+    this._frameCounter=0; // optOpponentHalf/optBloomHalf用フレームカウンター
+    this._oppHalfDt=0;
     this.root=new PIXI.Container();app.stage.addChild(this.root);
+    this._boardHashLast=0;
+    this._lastBoardAnim=false;
+    this._ghostYCache=null;
     this.buildLayout();this.createBg();
     this.buildOpponentBoards();this.buildMainBoard();this.buildSideUI();
     this.effectsLayer=new PIXI.Container();app.stage.addChild(this.effectsLayer);
+    // 操作遅延表示（小・半透明・盤面左上）
+    if(!document.getElementById('qp-input-latency')){
+      const il=document.createElement('div');il.id='qp-input-latency';
+      il.style.cssText='position:absolute;font-family:\'Share Tech Mono\',monospace;font-size:0.6rem;color:rgba(0,245,255,0.55);letter-spacing:0.05em;white-space:nowrap;pointer-events:none;z-index:45;display:none;';
+      document.body.appendChild(il);
+    }
+    // ブルーム（設定でON/OFF）: 盤面の明るい部分が滲んで光る
+    if(!this._bloomInit){
+      this._bloomInit=true;
+      try{
+        const rt=PIXI.RenderTexture.create({width:this.W,height:this.H,resolution:0.5});
+        this._bloomRt=rt;
+        this._bloomSpr=new PIXI.Sprite(rt);
+        const blur=new PIXI.BlurFilter(10,4);
+        this._bloomSpr.filters=[blur];
+        this._bloomSpr.blendMode=PIXI.BLEND_MODES.ADD;
+        this._bloomSpr.x=0;this._bloomSpr.y=0;
+        this._bloomSpr.visible=false;
+        app.stage.addChildAt(this._bloomSpr, app.stage.children.indexOf(this.root)+1);
+      }catch(e){ this._bloomInit=false; }
+    }
   }
 
   buildLayout(){
@@ -8674,7 +9297,7 @@ class GameRenderer{
     const hozFit=this._is1v1
       ?(this.W-margin)/(BOARD_W*2+120)
       :(this.W-margin)/BOARD_W;
-    this._uiScale=Math.min(userScale,vertFit,hozFit);
+    this._uiScale=Math.min(userScale,vertFit,hozFit)*0.9; // 基本90%
     const sc=this._uiScale;
     if(this._is1v1){
       const gap=120*sc;
@@ -8683,7 +9306,7 @@ class GameRenderer{
     }else{
       this.mainBX=this.W/2-BOARD_W*sc/2-30;
     }
-    this.mainBY=(this.H-BOARD_H*sc)/2+offY;
+    this.mainBY=(this.H-BOARD_H*sc)/2+offY-20; // 盤面とメーター全体の位置
   }
 
   createBg(){
@@ -8737,46 +9360,92 @@ class GameRenderer{
   _qpRiseUpdate(dt){ qpRiseUpdateFor(this,dt); }
   _qpRecycleSteam(p){ qpRecycleSteamFor(this,p); }
 
-  // 10行以上ゴミの警告：Last Stand MODの拡張マークと同じ見た目（8角形アウトライン・脈動・回転・赤「!」）
+  // 10行以上ゴミの警告: ノッチ付き八角星（正方形2つ重ね）の赤枠＋ブロック状の白「!!」
   _qpDrawWarning(dt){
     const active=(typeof qpWarnUntil!=='undefined')&&performance.now()<qpWarnUntil;
+    const lines=(typeof qpWarnLines!=='undefined')?qpWarnLines||0:0;
+    // 段階: 8以上=!白1ポップ / 15以上=!!白2ポップ / 20以上=!!白3ポップ（枠は真紅）
+    const tier=lines>=20?3:lines>=15?2:1;
+    const markCount=tier===1?1:2;
+    const frameCol=tier===3?0xdc143c:0xe62e00;
+    const pops=tier;
     if(!this._qpWarnCont){
       if(!active)return;
       const sc=this._uiScale||1;
       const c=new PIXI.Container();
+      const frame=new PIXI.Container();
+      // ノッチ付き八角星ポリゴン（ユーザー指定SVG準拠・外周のみ・赤・マイター結合）
+      const S=50*sc; // 1.25倍
+      const kw=S/76; // SVGの星外径38 → S/2
+      const P=_QP_WARN_OCT_P;
       const oct=new PIXI.Graphics();
-      const R=28*sc;
-      const pul=1+0.12*Math.sin(performance.now()*0.012);
-      const rot=performance.now()*0.002;
-      oct.lineStyle(Math.max(3,4*sc),0xffd400,0.95);
-      oct.beginFill(0x16000a,0);
-      for(let v=0;v<8;v++){
-        const a=rot+v*(Math.PI/4);
-        const px=Math.cos(a)*pul*R, py=Math.sin(a)*pul*R;
-        if(v===0)oct.moveTo(px,py);else oct.lineTo(px,py);
-      }
-      oct.closePath();
-      // 中心の「拡張マーク2つ」（※テキストは回転させず枠だけ回す）
-      const txt='!!';
-      const t=new PIXI.Text(txt,new PIXI.TextStyle({fontFamily:'Orbitron, sans-serif',fontSize:Math.round(40*sc),fontWeight:'900',fill:0xff2222,stroke:0x660000,strokeThickness:4}));
-      t.anchor.set(0.5);
-      c.addChild(oct);
-      c.addChild(t);
+      oct.lineStyle({width:Math.max(2,2.6*sc),color:frameCol,alpha:0.95,join:PIXI.LINE_JOIN.MITER});
+      const pts=[];
+      for(const [px,py] of P)pts.push(px*kw,py*kw);
+      oct.drawPolygon(pts);
+      oct._octKw=kw;oct._octPts=P;oct._octFlashCol=frameCol;
+      frame.addChild(oct);
+      // 中央の白い「!」/「!!」（ブロック状: バー＋ドットの矩形）
+      const markGfx=new PIXI.Graphics();
+      markGfx.beginFill(0xffffff);
+      const drawEx=(ex)=>{
+        markGfx.drawRect(ex,-18*kw,10*kw,24*kw); // バー
+        markGfx.drawRect(ex,10*kw,10*kw,9*kw);   // ドット
+      };
+      if(markCount===1)drawEx(-5*kw);
+      else{ drawEx(-13*kw); drawEx(3*kw); }
+      markGfx.endFill();
+      c.addChild(frame);c.addChild(markGfx);
       // 盤面の真ん中より少し上
       c.x=this.mainBX+BOARD_W*sc/2;
-      c.y=this.mainBY+BOARD_H*sc*0.38;
-      oct.rotation=rot;
+      c.y=this.mainBY+BOARD_H*sc*0.28;
+      c.scale.set(0);c.alpha=0; // 大きくなりながらフェードイン
       this.effectsLayer.addChild(c);
-      this._qpWarnCont=c; c._pul=pul; c._rot=rot; c._oct=oct;
+      this._qpWarnCont=c; c._oct=oct; c._frame=frame; c._mark=markGfx;
+      c._bornAt=performance.now();
     }
     const c=this._qpWarnCont;
     c.visible=active;
-    if(active){
-      c._pul=1+0.12*Math.sin(performance.now()*0.012);
-      c._rot=performance.now()*0.002;
-      // 枠（八角形）だけ回転＋脈動、中央の「!!」は固定
-      if(c._oct){c._oct.rotation=c._rot;c._oct.scale.set(c._pul);}
-      c.alpha=0.85+0.15*Math.sin(performance.now()*0.008);
+    if(!active){ this._qpWarnWasActive=false; return; }
+    const now=performance.now();
+    // 新しい警告のたびに入出アニメを再生する（_bornAtをリセット）
+    if(!this._qpWarnWasActive){ c._bornAt=now; this._qpWarnWasActive=true; }
+    const age=now-c._bornAt;
+    const life=Math.max(400,qpWarnUntil-c._bornAt);
+    // 入出: 大きくなりながらフェードイン → 小さくなりながらフェードアウト
+    const inT=Math.min(1,age/220);
+    const outT=Math.max(0,Math.min(1,(age-(life-260))/260));
+    const scl=(0.2+0.8*(1-Math.pow(1-inT,3)))*(1-outT*0.9);
+    c.scale.set(scl);
+    c.alpha=inT*(1-outT);
+    // 枠: 0.5秒ごとに90度回転（アニメ付き）
+    const rotT=Math.min(1,(age%500)/500);
+    const step=Math.floor(age/500);
+    const baseRot=step*Math.PI/2;
+    const eased=1-Math.pow(1-rotT,3);
+    c._oct.rotation=baseRot+eased*Math.PI/2;
+    // ポップアニメーション: 段階の回数だけ「!!」が弾む
+    // ポップ: 段階の回数（1/2/3回）だけ発動。間隔0.3秒（1.5倍遅く）
+    const popWindow=300;
+    const popIdx=Math.floor(age/popWindow);
+    const popping=popIdx<pops;
+    const popT=Math.min(1,(age%popWindow)/(popWindow*0.375));
+    const popS=1+(popping?0.45*Math.sin(popT*Math.PI):0);
+    c._mark.scale.set(popS);
+    // 枠: ポップした瞬間は一瞬黄色に点滅してから赤（または赤紫）に戻る
+    if(c._oct&&c._octPts&&c._octKw){
+      const flash=Math.max(0,1-popT*5); // ポップ開始から約60ms
+      const col=flash>0?0xffd400:frameCol;
+      if(c._octFlashCol!==col){
+        c._octFlashCol=col;
+        try{
+          c._oct.clear();
+          c._oct.lineStyle({width:Math.max(2,2.6*(this._uiScale||1)),color:col,alpha:0.95,join:PIXI.LINE_JOIN.MITER});
+          const pts=[];
+          for(const [px,py] of c._octPts)pts.push(px*c._octKw,py*c._octKw);
+          c._oct.drawPolygon(pts);
+        }catch(e){}
+      }
     }
   }
 
@@ -8795,6 +9464,7 @@ class GameRenderer{
     const smallLX=this.mainBX-smallBW-90;
     const smallBY=this.H/2-smallBH/2;
     this.opponentPlayers.forEach((p)=>{
+      if(this.opBoardData[p.id])return; // 既存盤面は再構築しない
       const isFeatured=(p.id===featuredId);
       const oCell=isFeatured?CELL:smallCell;
       const oBW=isFeatured?BOARD_W:smallBW;
@@ -8877,7 +9547,7 @@ class GameRenderer{
         cont,boardGfx,scoreTxt:stxt,ppsTxt,apmTxt,nextGfx,holdGfx,cell:oCell,origX:RX,origY:by,
         board:null,currentPiece:null,nextPieces:null,holdPiece:null,
         shakeX:0,shakeY:0,tilt:0,tiltTarget:0,dead:false,
-        boardW:oBW,boardH:oBH,showAbove,isBot,
+        boardW:oBW,boardH:oBH,showAbove,isBot,isFeatured,
         gameOverTick:null,origXcenter:RX+oBW/2,origYcenter:by+oBH/2,
         score:0,pps:0,apm:0,garbageLines:0,gMeterGfx,gMeterTxt,
         garbageQueue:[],
@@ -8894,6 +9564,8 @@ class GameRenderer{
     // スロット位置を保存（通常は小型盤面の左右スロット、duo相方は右のフルサイズ枠）
     this._opSlotRX=smallRX;this._opSlotLX=smallLX;this._opSlotY=smallBY;this._opBW=smallBW;
     this._featRX=featRX;this._featBY=featBY;
+    // B2Bバッジを最前面へ（相手盤面に隠れないように）
+    if(this.b2bBadgeCont&&this.b2bBadgeCont.parent===this.root)this.root.addChild(this.b2bBadgeCont);
     this.updateVisibleOpponents();
   }
 
@@ -8926,6 +9598,15 @@ class GameRenderer{
     // duoでは相方companionを除いた他のプレイヤーを後ろに散らす
     if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&typeof qpPlayerMap!=='undefined'){
       const sc=this._uiScale||1;
+      // 背景bot盤面の表示OFF: 自分・duo相方以外の盤面をすべて隠す
+      if(settings.qpBgBots===false){
+        alive.forEach(p=>{
+          if(this._isDuo&&p.id===this._duoCompId)return;
+          const dd=this.opBoardData[p.id];
+          if(dd)dd.cont.visible=false;
+        });
+        return;
+      }
       const mw=BOARD_W*sc;
       const mainCX=this.mainBX+mw/2;
       const myM=typeof qpMyDisplayM==='number'?qpMyDisplayM:(qpMyLastServerM||0);
@@ -8934,19 +9615,19 @@ class GameRenderer{
         const st=qpPlayerMap[p.id];
         return Math.abs((st?st.m:0)-myM)<=300;
       });
-      const visibleEnd=Math.min(bgAlive.length,10);
-      // t(0..1)を左右の空き領域いっぱいのxへ写す（余白なし・決定的なので毎回同じ位置→ワープしない）
+      const visibleEnd=Math.min(bgAlive.length,16);
+      // t(0..1)を画面全体（自分の盤面の裏側を含む）に配置する。
+      // 決定的なので毎回同じ位置→ワープしない。端にはみ出さないよう盤面幅を引いて収める。
+      const bgBoardW=this._opBW||120;
+      const bgBoardH=(typeof ROWS==='number'?(ROWS+2):22)*12;
       const slotXFor=(t)=>{
-        const boardW=this._opBW||120;
-        const leftMax=Math.max(8,mainCX-boardW-8);
-        const rightMin=Math.min(this.W-8,mainCX+mw+8);
-        if(t<0.5){
-          const u=Math.min(1,Math.max(0,t/0.5));
-          return u*Math.max(4,leftMax-4);
-        }
-        const u=Math.min(1,Math.max(0,(t-0.5)/0.5));
-        const rr=Math.max(4,this.W-8-rightMin);
-        return Math.min(this.W-4,rightMin+u*rr);
+        const max=Math.max(8,this.W-bgBoardW-8);
+        return Math.min(max,Math.max(4,Math.round(t*max)));
+      };
+      const slotYFor=(t)=>{
+        const min=Math.round(this.H*0.08);
+        const maxY=Math.max(min+8,this.H-bgBoardH-Math.round(this.H*0.06));
+        return Math.min(maxY,Math.max(min,Math.round(min+(t*0.999)*(maxY-min))));
       };
       // スピード(botPps)が遅いbotほど「遠い(Depth=1)」になるよう、速い→遅いの順に満遍なく割り当てる
       const _dl=bgAlive.slice(0,visibleEnd).map(p=>({p,pps:(qpPlayerMap[p.id]&&qpPlayerMap[p.id].botPps)||0}))
@@ -8959,10 +9640,13 @@ class GameRenderer{
       for(let i=0;i<visibleEnd;i++){
         const p=bgAlive[i];
         const d=this.opBoardData[p.id];if(!d)continue;
-        // 位置はbot IDごとに一度だけ確定し、以降は再抽選しない
+        // 位置はbot IDごとに一度だけ確定し、以降は再抽選しない（xは黄金比分散、yは独立した分散）
         if(d._qpBgX===undefined)d._qpBgX=slotXFor(_qpBotLane(p.id));
+        if(d._qpBgY===undefined)d._qpBgY=slotYFor(_qpBotLane(p.id+'|y'));
         d.cont.rotation=0;
         d.origX=d._qpBgX;d.origXcenter=d._qpBgX+this._opBW/2;
+        d.origY=d._qpBgY;d.origYcenter=d._qpBgY+((d.boardH||bgBoardH)/2);
+        d.cont.x=d._qpBgX;d.cont.y=d._qpBgY;
         d.cont.alpha=0.72;
         d.cont.visible=true;
       }
@@ -9071,6 +9755,7 @@ class GameRenderer{
     this.boardBorder.lineStyle(0);
     this.boardCont.addChild(this.boardBorder);
     this.boardGfx=new PIXI.Graphics();this.boardCont.addChild(this.boardGfx);
+    this._pulseGfx=new PIXI.Graphics();this.boardCont.addChild(this._pulseGfx);
     this.ghostGfx=new PIXI.Graphics();this.boardCont.addChild(this.ghostGfx);
     this.currentGfx=new PIXI.Graphics();this.boardCont.addChild(this.currentGfx);
     // Afterimage layer for T-spin residue (rendered above current piece)
@@ -9081,11 +9766,13 @@ class GameRenderer{
     // 魚眼波紋フィルタは常時適用（パス開始/終了による黒フラッシュ防止、始めからコンパイル済み）。idle時はuTimeで歪み0
     // 注意: filterAreaはスクリーン座標系（FilterSystemがsourceFrameとしてそのまま使う）で指定する
     if(settings.quality!=='minimum'){
-      this._rippleFilter=this._buildRippleFilter();
+      this._rippleFilter=_buildRippleFilter(settings.quality,(this.app&&this.app.renderer)?(this.app.renderer.resolution||1):1);
       const sc=this._uiScale||1,pad=48;
       this._rippleFilterArea=new PIXI.Rectangle(this.mainBX-pad,this.mainBY-pad,BOARD_W*sc+pad*2,BOARD_H*sc+pad*2);
       this.boardCont.filterArea=this._rippleFilterArea;
-      this.boardCont.filters=[this._rippleFilter];
+      // アニメ中のみ有効化（フィルタの常時適用による毎フレームのオフスクリーン描画を廃止）
+      this._rippleFilter.uniforms.uAmp=0;
+      this.boardCont.filters=null;
     }
     // 耐久ゴミカウンターレイヤー
     this._durableLayer=new PIXI.Container();this.boardCont.addChild(this._durableLayer);
@@ -9164,17 +9851,28 @@ class GameRenderer{
     this.b2bBadgeCont.x=this.mainBX-90;
     this.b2bBadgeCont.y=this.mainBY+sOffY+90;
     this.root.addChild(this.b2bBadgeCont);
+    // 相手盤面より前面に表示する（buildOpponentBoards後に再度addChildされる）
     this.b2bBadgeBg=new PIXI.Graphics();this.b2bBadgeCont.addChild(this.b2bBadgeBg);
     // 12個の点で構成する星形の枠線（回転する）
     this.b2bBadgeDots=new PIXI.Graphics();
     this.b2bBadgeDots.x=28;this.b2bBadgeDots.y=28;
     this.b2bBadgeCont.addChild(this.b2bBadgeDots);
     this.b2bBadgeLbl=new PIXI.Text('B2B',new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:7,fill:0x888888,letterSpacing:2}));
-    this.b2bBadgeLbl.anchor.set(0.5);this.b2bBadgeLbl.x=28;this.b2bBadgeLbl.y=13;
+    this.b2bBadgeLbl.anchor.set(0.5);this.b2bBadgeLbl.x=28;this.b2bBadgeLbl.y=7;
     this.b2bBadgeCont.addChild(this.b2bBadgeLbl);
     this.b2bBadgeNum=new PIXI.Text('',new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:16,fill:0xffbe0b,fontWeight:'700'}));
     this.b2bBadgeNum.anchor.set(0.5);this.b2bBadgeNum.x=28;this.b2bBadgeNum.y=30;
     this.b2bBadgeCont.addChild(this.b2bBadgeNum);
+    // Warlock: 7セグメント数字（光る・B2B貯まる毎に±10°傾く・一桁毎）
+    this._b2b7segCont=new PIXI.Container();
+    this._b2b7segCont.x=28;this._b2b7segCont.y=30;
+    this.b2bBadgeCont.addChild(this._b2b7segCont);
+    this._b2b7segCache='';
+    // Warlock: バッジ周りの角丸正方形パーティクル
+    this._b2bSparkCont=new PIXI.Container();
+    this.b2bBadgeCont.addChild(this._b2bSparkCont);
+    this._b2bSparks=[];
+    this._b2bSparkAcc=0;
     // グリッチノイズ用PixiCanvasテクスチャ
     this._b2bGlitchCtx=null;this._b2bGlitchTex=null;this._b2bGlitchSpr=null;
     try{
@@ -9242,13 +9940,43 @@ class GameRenderer{
     this.boardCont.addChildAt(this._modeOverlaySubText, 3);
   }
 
+  _cellTexture(size,type,alpha){
+    const key=size+'|'+type+'|'+alpha;
+    if(!this._cellTexCache)this._cellTexCache=new Map();
+    const cached=this._cellTexCache.get(key);
+    if(cached)return cached;
+    const s=size-1;
+    const w=Math.max(1,s-1),h=w;
+    const color=PIECE_COLORS[type]||0x334455;
+    const cv=document.createElement('canvas');
+    cv.width=w;cv.height=h;
+    const ctx=cv.getContext('2d');
+    const hex='#'+((color>>>0)&0xffffff).toString(16).padStart(6,'0');
+    ctx.clearRect(0,0,w,h);
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle=hex;ctx.fillRect(0,0,w,h);
+    ctx.globalAlpha=alpha*0.35;ctx.fillStyle='#ffffff';
+    ctx.fillRect(0,0,w,3);ctx.fillRect(0,0,3,h);
+    ctx.globalAlpha=alpha*0.4;ctx.fillStyle='#000000';
+    ctx.fillRect(0,h-2,w,2);ctx.fillRect(w-2,0,2,h);
+    const tex=PIXI.Texture.from(cv);
+    try{tex.baseTexture.scaleMode=PIXI.SCALE_MODES.NEAREST;}catch(e){}
+    this._cellTexCache.set(key,tex);
+    return tex;
+  }
+
   drawCell(gfx,x,y,size,type,alpha=1,lockFlash=0){
-    const color=PIECE_COLORS[type]||0x334455,s=size-1;
-    gfx.beginFill(color,alpha);gfx.drawRect(x+1,y+1,s-1,s-1);gfx.endFill();
-    gfx.beginFill(0xffffff,alpha*0.35);gfx.drawRect(x+1,y+1,s-1,3);gfx.drawRect(x+1,y+1,3,s-1);gfx.endFill();
-    gfx.beginFill(0x000000,alpha*0.4);gfx.drawRect(x+1,y+s-2,s-1,2);gfx.drawRect(x+s-2,y+1,2,s-1);gfx.endFill();
-    if(settings.quality!=='low'&&settings.quality!=='minimum'){gfx.lineStyle(1,color,alpha*0.45);gfx.drawRect(x+1,y+1,s-1,s-1);gfx.lineStyle(0);}
-    if(lockFlash>0){gfx.beginFill(0xffffff,alpha*lockFlash*0.55);gfx.drawRect(x+1,y+1,s-1,s-1);gfx.endFill();}
+    if(alpha>0){
+      const color=PIECE_COLORS[type]||0x334455,s=size-1;
+      let m=this._cellTexMatrix;
+      if(!m)m=this._cellTexMatrix=new PIXI.Matrix();
+      m.a=1;m.b=0;m.c=0;m.d=1;m.tx=x+1;m.ty=y+1;
+      gfx.beginTextureFill({texture:this._cellTexture(size,type,alpha),matrix:m});
+      gfx.drawRect(x+1,y+1,s-1,s-1);
+      gfx.endFill();
+      if(settings.quality!=='low'&&settings.quality!=='minimum'){gfx.lineStyle(1,color,alpha*0.45);gfx.drawRect(x+1,y+1,s-1,s-1);gfx.lineStyle(0);}
+      if(lockFlash>0){gfx.beginFill(0xffffff,alpha*lockFlash*0.55);gfx.drawRect(x+1,y+1,s-1,s-1);gfx.endFill();}
+    }
   }
 
   drawBombHole(gfx,x,y,size){
@@ -9268,8 +9996,12 @@ class GameRenderer{
     gfx.lineStyle(0);
   }
 
-  drawBoard(){
+  drawBoard(force){
+    // 軽量化: 盤面ハッシュが変わったときだけ再描画（update側で判定）。耐久ブロック脈動は別レイヤー(_pulseGfx)
     const g=this.boardGfx;g.clear();
+    if(!this._pulseGfx){this._pulseGfx=new PIXI.Graphics();this.boardCont.addChildAt(this._pulseGfx,Math.max(0,this.boardCont.getChildIndex(this.boardGfx)+1));}
+    const dg=this._pulseGfx;dg.clear();
+    this._durableHad=undefined;
     const cols=getGameCols();
     const now=performance.now();
     const pulse=0.5+0.5*Math.sin(now*0.003);
@@ -9277,10 +10009,16 @@ class GameRenderer{
     const durableColors2=[0xaa2288,0x992299,0x8822aa,0x772299,0xcc2266,0xbb2277,0x5544bb,0x4455cc,0x3344dd,0x2233ee];
     // リバウンドMOD時のみ、一番上のゴミ段より下のゴミを段階的に透明にする
     let _topGarbageRow=-1;
+    let _topSolidRow=ROWS+HIDDEN;
     for(let r=0;r<ROWS+HIDDEN;r++){
       const rr=this.gs.board[r];
-      if(rr&&rr.some(c=>c==='G'||c==='R')){_topGarbageRow=r;break;}
+      if(!rr)continue;
+      const _any=rr.some(c=>c);
+      if(_any&&_topSolidRow===ROWS+HIDDEN)_topSolidRow=r;
+      if(_topGarbageRow<0&&rr.some(c=>c==='G'||c==='R'))_topGarbageRow=r;
+      if(_topSolidRow<ROWS+HIDDEN&&_topGarbageRow>=0)break;
     }
+    this._cachedTopRow=_topSolidRow;
     const _gbRebound=myHasMod('rebound');
     const garbAlpha=(rr)=>{
       if(!_gbRebound) return 1;
@@ -9292,13 +10030,21 @@ class GameRenderer{
       if(d===3) return 0.25;
       return 0;
     };
+    const _exile=myHasMod('exile');
+    let _garbageRowsSeen=0; // exile: 上から数えたゴミ行
     for(let r=0;r<ROWS+HIDDEN;r++){
       const row=this.gs.board[r];
       const isGarbageRow=row&&row.some(c=>c==='G'||c==='R');
+      const _garbVisible=isGarbageRow&&(!_exile||_garbageRowsSeen<_exileVisibleGarbageRows);
+      if(isGarbageRow)_garbageRowsSeen++;
       for(let c=0;c<cols;c++){
         const v=row[c];
         if(!v){
           if(bombMode&&isGarbageRow)this.drawBombHole(g,c*CELL,(r-HIDDEN)*CELL,CELL);
+          continue;
+        }
+        if(_exile&&(!isGarbageRow||!_garbVisible)){
+          // exile: 設置ブロックと上3段以外のゴミは描画しない
           continue;
         }
         const dy=(r-HIDDEN)*CELL;
@@ -9311,10 +10057,10 @@ class GameRenderer{
           const b3=Math.floor(b1+(b2-b1)*pulse);
           const col=(r3<<16)|(g3<<8)|b3;
           const sz=CELL-1;
-          g.beginFill(col,1);g.drawRect(c*CELL+1,dy+1,sz-1,sz-1);g.endFill();
-          g.beginFill(0xffffff,0.35);g.drawRect(c*CELL+1,dy+1,sz-1,3);g.drawRect(c*CELL+1,dy+1,3,sz-1);g.endFill();
-          g.beginFill(0x000000,0.4);g.drawRect(c*CELL+1,dy+sz-2,sz-1,2);g.drawRect(c*CELL+sz-2,dy+1,2,sz-1);g.endFill();
-          if(settings.quality!=='low'&&settings.quality!=='minimum'){g.lineStyle(1,col,0.45);g.drawRect(c*CELL+1,dy+1,sz-1,sz-1);g.lineStyle(0);}
+          dg.beginFill(col,1);dg.drawRect(c*CELL+1,dy+1,sz-1,sz-1);dg.endFill();
+          dg.beginFill(0xffffff,0.35);dg.drawRect(c*CELL+1,dy+1,sz-1,3);dg.drawRect(c*CELL+1,dy+1,3,sz-1);dg.endFill();
+          dg.beginFill(0x000000,0.4);dg.drawRect(c*CELL+1,dy+sz-2,sz-1,2);dg.drawRect(c*CELL+sz-2,dy+1,2,sz-1);dg.endFill();
+          if(settings.quality!=='low'&&settings.quality!=='minimum'){dg.lineStyle(1,col,0.45);dg.drawRect(c*CELL+1,dy+1,sz-1,sz-1);dg.lineStyle(0);}
         } else if(v==='G'){
           this.drawCell(g,c*CELL,dy,CELL,'G',garbAlpha(r));
         } else if(v==='R'){
@@ -9403,109 +10149,53 @@ class GameRenderer{
     // Bad Hole MOD: blightモード（ゴミ消去後の次の攻撃2倍）→ 白枠で通知
     if(myHasMod('badhole')&&_badholeNextAtk2x){
       const wpulse=0.6+0.4*Math.abs(Math.sin(now*0.008));
-      this.boardBorder.clear();
-      this.boardBorder.lineStyle(3,0xffffff,wpulse);
-      this.boardBorder.drawRect(-2,0,BOARD_W+4,BOARD_H+4);
+      this.boardBorder.tint=0xffffff;
+      this.boardBorder.alpha=wpulse;
+
     } else if(totalLines >= 10){
       const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.01);
-      this.boardBorder.clear();
-      this.boardBorder.lineStyle(3, 0xff006e, 0.4 + 0.6 * pulse);
-      this.boardBorder.drawRect(-2, 0, BOARD_W+4, BOARD_H+4);
+      this.boardBorder.tint=0xff006e;
+      this.boardBorder.alpha=0.4 + 0.6 * pulse;
+
     } else {
-      this.boardBorder.clear();
-      this.boardBorder.lineStyle(2, 0x00f5ff, 0.8);
-      this.boardBorder.drawRect(-2, 0, BOARD_W+4, BOARD_H+4);
+      this.boardBorder.tint=0x00f5ff;
+      this.boardBorder.alpha=0.8;
+
     }
-    // Last Stand MOD: 次に来るゴミの穴位置を盤面下に矢印で表示（二つ先まで）
-    {
-      const ls=this.gs;
-      const lsArr=(ls.garbageQueue||[]).filter(q=>q.laststandConsecutive);
-      const marks=[];
-      // まだ蓄積中（キュー未投入）のゴミの穴位置
-      if(ls._lsAccLines>0&&ls._lsHoleCol!==undefined&&ls._lsHoleCol!==null) marks.push({holeCol:ls._lsHoleCol});
-      const sorted=[...lsArr].sort((a,b)=>a.readyAt-b.readyAt);
-      for(const s of sorted) marks.push({holeCol:s.holeCol});
-      if(marks.length){
-        const gc=getGameCols();
-        const by=ROWS*CELL;
-        const drawArrow=(nxt,alpha)=>{
-          const ax=(Math.min(Math.max(nxt.holeCol||0,0),gc-1))*CELL+CELL/2;
-          g.beginFill(0xffee00,alpha);
-          g.moveTo(ax-7,by+17);g.lineTo(ax+7,by+17);g.lineTo(ax,by+2);
-          g.closePath();g.endFill();
-          g.lineStyle(1,0x000000,0.6*Math.min(1,alpha+0.1));
-          g.moveTo(ax-7,by+17);g.lineTo(ax,by+2);g.lineTo(ax+7,by+17);
-          g.lineStyle(0);
-        };
-        // 二つ先のゴミを半透明の矢印で表示
-        if(marks[1]) drawArrow(marks[1],0.2);
-        // 一番近いゴミを通常の矢印で表示
-        drawArrow(marks[0],0.55+0.45*Math.abs(Math.sin(now*0.006)));
+    // Last Stand MOD: ゴミの穴位置を常に矢印表示（windupとは無関係）。
+    // 一番近いゴミの穴=濃い矢印 / その次に来るゴミの穴=薄い矢印（予測位置）
+    if(myHasMod('laststand')){
+      const gc=getGameCols();
+      const by=ROWS*CELL;
+      const nowT=performance.now();
+      const drawArrow=(hc,alpha)=>{
+        if(hc===null||hc===undefined||hc<0)return;
+        const ax=Math.min(Math.max(hc,0),gc-1)*CELL+CELL/2;
+        g.beginFill(0xffee00,alpha);
+        g.moveTo(ax-8,by+20);g.lineTo(ax+8,by+20);g.lineTo(ax,by+3);
+        g.closePath();g.endFill();
+        g.lineStyle(1,0x000000,0.4*alpha);
+        g.moveTo(ax-8,by+20);g.lineTo(ax,by+3);g.lineTo(ax+8,by+20);
+        g.lineStyle(0);
+      };
+      const q=(this.gs.garbageQueue||[]).slice().sort((a,b)=>(a.readyAt||0)-(b.readyAt||0));
+      let h1=null,h2=null;
+      for(const x of q){
+        if(x.holeCol!==undefined&&x.holeCol!==null&&x.holeCol>=0){
+          if(h1===null)h1=x.holeCol;
+          else if(h2===null){h2=x.holeCol;break;}
+        }
       }
+      // キューに無い場合はwindup警告の穴位置（まだキューに入っていないゴミ）
+      if(h1===null&&(typeof qpWarnHoleCol!=='undefined')&&qpWarnHoleCol>=0&&(typeof qpWarnUntil!=='undefined')&&nowT<qpWarnUntil)h1=qpWarnHoleCol;
+      const pulse=0.45+0.45*Math.abs(Math.sin(nowT*0.006));
+      drawArrow(h1,pulse);
+      drawArrow(h2,0.22);
     }
-    // Last Stand MOD: キューに投入される3秒前から、溜まっているライン数を盤面の上に表示
-    {
-      const ls=this.gs;
-      const inWs=ls._lsAccWinStart!=null&&ls._lsAccWinStart>0;
-      const cdMs=inWs?((ls._lsAccWinStart+10000)-now):0;
-      if(inWs&&cdMs<=3000&&cdMs>=-150){
-        if(!this._lsCountText){
-          this._lsCountText=new PIXI.Text('',{fontFamily:'Orbitron',fontSize:16,fill:0xff5500,stroke:0x000000,strokeThickness:3,fontWeight:'700'});
-          this._lsCountText.anchor.set(0.5,1);
-          this.boardCont.addChild(this._lsCountText);
-        }
-        this._lsCountText.visible=true;
-        this._lsCountText.text='LAST STAND ＋'+ls._lsAccLines;
-        this._lsCountText.x=cols*CELL/2;
-        this._lsCountText.y=-12;
-      }else if(this._lsCountText){
-        this._lsCountText.visible=false;
-      }
-    }
-    // Last Stand MOD: 拡張マーク(7秒時点で10ライン以上)を盤面中央より少し上に表示
-    {
-      const ls=this.gs;
-      const extActive=ls._lsAccWinStart!=null&&ls._lsMarkCount>0&&now>=ls._lsAccWinStart+7000;
-      if(extActive){
-        const mc=ls._lsMarkCount>=2?2:1;
-        const pul=1+0.12*Math.sin(now*0.012);
-        const cx=cols*CELL/2,cy=ROWS*CELL/2-30;
-        const rot=now*0.002;
-        if(!this._lsMarkOct){
-          this._lsMarkOct=new PIXI.Graphics();
-          this.boardCont.addChild(this._lsMarkOct);
-        }
-        const oct=this._lsMarkOct;
-        oct.clear();
-        oct.lineStyle(3,0xffd400,0.95);
-        const R=24*pul;
-        for(let v=0;v<8;v++){
-          const a=rot+v*(Math.PI/4);
-          const px=cx+Math.cos(a)*R,py=cy+Math.sin(a)*R;
-          if(v===0)oct.moveTo(px,py);else oct.lineTo(px,py);
-        }
-        oct.closePath();
-        oct.lineStyle(0);
-        let txt=this._lsMark1;
-        if(!txt){
-          txt=new PIXI.Text('',{fontFamily:'Orbitron',fontSize:28,fontWeight:'900',fill:0xff2222,stroke:0x660000,strokeThickness:2});
-          txt.anchor.set(0.5,0.5);
-          this.boardCont.addChild(txt);
-          this._lsMark1=txt;
-        }
-        txt.visible=true;
-        txt.scale.set(pul);
-        txt.text=(mc===2)?'!!':'!';
-        txt.x=cx;
-        txt.y=cy+Math.sin(now*0.008)*2;
-      }else{
-        if(this._lsMark1)this._lsMark1.visible=false;
-        if(this._lsMark2)this._lsMark2.visible=false;
-        if(this._lsMarkOct)this._lsMarkOct.clear();
-      }
-    }
-    // 危険時: 次のミノのスポーン位置に赤バツ
+    // 危険時: 次のミノのスポーン位置に赤バツ（専用Graphics: boardBorderは静的rectのため）
     if(totalLines>=10&&this.gs.nextQueue&&this.gs.nextQueue.length>0){
+if(!this._spawnXGfx){this._spawnXGfx=new PIXI.Graphics();this.boardCont.addChild(this._spawnXGfx);}
+this._spawnXGfx.visible=true;
       const _ne=this.gs.nextQueue[0];const _nt=_ne.type||_ne;
       const _ns=PIECE_SHAPES[_nt]&&PIECE_SHAPES[_nt][0];
       if(_ns){
@@ -9514,17 +10204,18 @@ class GameRenderer{
         const _ig=(this.gs.garbageQueue||[]).filter(q=>q.readyAt<=_now2+200).reduce((s,q)=>s+q.lines,0);
         const _sy=SPAWN_Y-Math.min(_ig,8);
         const _pulse2=0.5+0.5*Math.sin(performance.now()*0.015);
-        this.boardBorder.lineStyle(1.5,0xff006e,0.5+0.4*_pulse2);
+        const _xg=this._spawnXGfx;_xg.clear();
+_xg.lineStyle(1.5,0xff006e,0.5+0.4*_pulse2);
         for(let _r=0;_r<_ns.length;_r++)for(let _c=0;_c<_ns[_r].length;_c++){
           if(!_ns[_r][_c])continue;
           const _dr=_sy+_r-HIDDEN;if(_dr<0)continue;
           const _px=(_sx+_c)*CELL+4,_py=_dr*CELL+4,_m=CELL-8;
-          this.boardBorder.moveTo(_px,_py);this.boardBorder.lineTo(_px+_m,_py+_m);
-          this.boardBorder.moveTo(_px+_m,_py);this.boardBorder.lineTo(_px,_py+_m);
+          _xg.moveTo(_px,_py);_xg.lineTo(_px+_m,_py+_m);
+          _xg.moveTo(_px+_m,_py);_xg.lineTo(_px,_py+_m);
         }
-        this.boardBorder.lineStyle(0);
+        _xg.lineStyle(0);
       }
-    }
+    } else if(this._spawnXGfx&&this._spawnXGfx.visible){this._spawnXGfx.visible=false;this._spawnXGfx.clear();}
   }
 
   drawGhost(){
@@ -9563,10 +10254,11 @@ class GameRenderer{
     }
   }
 
-  drawCurrent(){
+  drawCurrent(lfPre){
     const g=this.currentGfx;g.clear();const gs=this.gs;if(!gs.current)return;
     let lockFlash=0;
-    if(gs.lockTimer&&gs.lockStartTime!=null){
+    if(lfPre!==undefined)lockFlash=lfPre;
+    else if(gs.lockTimer&&gs.lockStartTime!=null){
       const elapsed=performance.now()-gs.lockStartTime;
       const dd=gs._lockDelayActual||gs.lockDelay;
       lockFlash=Math.max(0,1-(elapsed/dd));
@@ -9608,7 +10300,7 @@ class GameRenderer{
 
   drawOpponentBoard(pid){
     const d=this.opBoardData[pid];if(!d||d.dead)return;
-    const g=d.boardGfx;g.clear();const cell=d.cell;
+    const g=d.boardGfx;const cell=d.cell;
     const {boardW:oBW,boardH:oBH,showAbove}=d;
     
     // Stats update (値が変わった時だけ再設定)
@@ -9619,6 +10311,19 @@ class GameRenderer{
     // Opponent Garbage Meter & Danger Warning (handled by drawOpponentGarbageMeter)
     const opTotalLines = d.garbageLines || 0;
 
+    // ── 差分描画: 盤面/現在ピース/ゴミ量に変化があったフレームだけ盤面を再描画 ──
+    // （毎フレーム clear+全セル再描画を廃止。badge/シェイク等の毎フレーム処理はこの外）
+    const _cp=d.currentPiece;
+    const _pieceSig=_cp?(Math.round(_cp.x)+'|'+Math.round(_cp.y)+'|'+((((_cp.rotation||0)%4)+4)%4)+'|'+_cp.type+'|'+(_cp.customShape?'c':'')):'';
+    const _sigChg=!d._sigInit
+      ||d.board!==d._sigB
+      ||d._puyoBoard!==d._sigPB
+      ||d._puyoCurrent!==d._sigPC
+      ||_pieceSig!==d._sigP
+      ||(d.garbageLines||0)!==(d._sigG||0);
+    if(_sigChg){
+      d._sigInit=true;d._sigB=d.board;d._sigPB=d._puyoBoard;d._sigPC=d._puyoCurrent;d._sigP=_pieceSig;d._sigG=d.garbageLines||0;
+      g.clear();
     if(!d.board){g.beginFill(0x000010,0.5);g.drawRect(0,0,oBW,oBH);g.endFill();}
     else if(d._isPuyo && d._puyoBoard){
       // Puyo opponent: render as circles on the tetris opponent slot
@@ -9803,8 +10508,10 @@ class GameRenderer{
         }
       }
     }
-    // 相手NEXT
-    if(d.nextPieces&&d.nextGfx){
+    } // 差分描画ゲート終端
+    // 相手NEXT（配列が変わった時のみ再描画）
+    if(d.nextPieces&&d.nextGfx&&d._sigNext!==d.nextPieces){
+      d._sigNext=d.nextPieces;
       const mc=8;
       d.nextGfx.forEach((ng,i)=>{
         ng.clear();
@@ -9816,8 +10523,9 @@ class GameRenderer{
         for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++)if(shape[r][c])this.drawCell(ng,c*mc,r*mc,mc,type,a);
       });
     }
-    // 相手HOLD
-    if(d.holdGfx){
+    // 相手HOLD（変わった時のみ再描画）
+    if(d.holdGfx&&d._sigHold!==d.holdPiece){
+      d._sigHold=d.holdPiece;
       d.holdGfx.clear();
       if(d.holdPiece){
         const mc=8;
@@ -9868,14 +10576,21 @@ class GameRenderer{
       const _nw=performance.now();
       const _bf=(d._b2bFxLast||_nw);d._b2bFxLast=_nw;
       const _dt=Math.min(_nw-_bf,50);
-      if(bc>=2){
-        const col=bc>=8?0x0088ff:bc>=5?0x00ccff:bc>=3?0x00ff88:0xffbe0b;
+      if(bc>=1){
+        // 自画面バッジと同じカラースケール（_b2bBarColor）・B2B1から表示
+        const col=this._b2bBarColor(bc);
         const badgeScale=(1+Math.min(bc*0.06,0.5))*Math.pow(1.2,Math.floor(bc/10));
         d.b2bScale=badgeScale;
         d._b2bBadgeColor=col;
-        d.b2bTxt.text=`x${bc}`;
-        d.b2bTxt.style=new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(R*0.57),fill:col,fontWeight:'700'});
-        this._drawBadgeGfx(d.b2bBadgeBg,d.b2bBadgeDots,col,0,R);
+        // 毎フレームの new PIXI.TextStyle / drawBadgeGfx を廃止（bc・色が変わった時のみ更新）
+        if(d._sigBc!==bc||d._sigCol!==col){
+          d._sigBc=bc;d._sigCol=col;
+          d.b2bTxt.text=`x${bc}`;
+          if(!d._b2bTxtStyle)d._b2bTxtStyle=new PIXI.TextStyle({fontFamily:'Orbitron',fontSize:Math.round(R*0.57),fill:col,fontWeight:'700'});
+          else{d._b2bTxtStyle.fontSize=Math.round(R*0.57);d._b2bTxtStyle.fill=col;}
+          d.b2bTxt.style=d._b2bTxtStyle;
+          this._drawBadgeGfx(d.b2bBadgeBg,d.b2bBadgeDots,col,0,R);
+        }
         // 解除ポップ: 少し大きくなり→小さくなり→消える
         if(d._b2bBreakPop){
           d._b2bBreakPop.t+=_dt;
@@ -9922,8 +10637,28 @@ class GameRenderer{
           if(Math.random()<0.4)this._drawBadgeGfx(d.b2bBadgeBg,d.b2bBadgeDots,col,intensity,R);
           if(d._b2bGlitchTime<=0){d.b2bTxt.x=R;this._drawBadgeGfx(d.b2bBadgeBg,d.b2bBadgeDots,col,0,R);}
         }
-        if(d.b2bBadgeLbl)d.b2bBadgeLbl.style.fill=bc>=8?0x88ccff:bc>=5?0x88eeff:bc>=3?0x88ffcc:0xffdd88;
+        if(d.b2bBadgeLbl)d.b2bBadgeLbl.style.fill=col;
         d.b2bBadge.visible=true;
+        // B2Bバッジ周囲に棒を継続放出（約5個/秒・自バッジと同じ演出・B2Bカラー）
+        const _fxOPB=fxVal('opB2b');
+        if(!d._b2bBreakPop&&_fxOPB>0&&settings.particles!=='off'&&settings.quality!=='minimum'&&!(typeof quickPlayMode!=='undefined'&&quickPlayMode&&d.isBot&&!d.isFeatured)){
+          d._badgeBarAcc=(d._badgeBarAcc||0)+_dt*_fxOPB;
+          if(d._badgeBarAcc>=200){
+            d._badgeBarAcc-=200;
+            try{
+              // getBounds()を使わず、バッジ中心をcontのx/y/scale/rotationから直接計算（高速化）
+              const _bsx=d.b2bBadge.scale.x||1,_bsy=d.b2bBadge.scale.y||1;
+              const _lx=d.b2bBadge.x+R*_bsx,_ly=d.b2bBadge.y+R*_bsy;
+              const _csx=d.cont.scale.x||1,_csy=d.cont.scale.y||1;
+              const _px=_lx-(d.cont.pivot.x||0),_py=_ly-(d.cont.pivot.y||0);
+              const _rot=d.cont.rotation||0,_cos=Math.cos(_rot),_sin=Math.sin(_rot);
+              this._spawnB2bBar(col,false,{
+                x:d.cont.x+_px*_csx*_cos-_py*_csy*_sin,
+                y:d.cont.y+_px*_csx*_sin+_py*_csy*_cos
+              });
+            }catch(e){}
+          }
+        }
       }else{
         // B2B切れ: 表示中ならポップアニメーションで消す
         if(d.b2bBadge.visible&&!d._b2bBreakPop)d._b2bBreakPop={t:0};
@@ -9973,17 +10708,32 @@ class GameRenderer{
     // ゲームオーバーになりうるゴミが来ている場合に警告を表示
     if(!this.gs||!this.gs.garbageQueue)return;
     const now=performance.now();
-    // 積み上がりの最高行
-    let topRow=this.gs.board.length;
-    for(let r=0;r<this.gs.board.length;r++){
-      if(this.gs.board[r].some(c=>c)){topRow=r;break;}
+    // 積み上がりの最高行（drawBoard時に更新された共有キャッシュを使用）
+    let topRow=this._cachedTopRow;
+    if(topRow===undefined){
+      topRow=this.gs.board.length;
+      for(let r=0;r<this.gs.board.length;r++){
+        const row=this.gs.board[r];
+        if(row&&row.some(c=>c)){topRow=r;break;}
+      }
     }
     const stackHeight=this.gs.board.length-topRow;
     const available=this.gs.board.length-stackHeight; // 空き行数（概算）
-    // 発動条件: readyになっているゴミの合計が空き行を超える
-    const readyGarbage=this.gs.garbageQueue
-      .filter(g=>g.readyAt<=now+500)
-      .reduce((a,b)=>a+b.lines,0);
+    // readyGarbageキャッシュ: キュー内容が変わった時、または次の閾値到達時のみ再計算
+    const q=this.gs.garbageQueue;
+    let qsig='';
+    for(let i=0;i<q.length;i++){qsig+=q[i].readyAt+':'+q[i].lines+',';}
+    if(this._readyGarbageCacheKey!==qsig||now>=(this._readyGarbageNextAt||Infinity)){
+      this._readyGarbageCache=q.filter(g=>g.readyAt<=now+500).reduce((a,b)=>a+b.lines,0);
+      this._readyGarbageCacheKey=qsig;
+      let nextAt=Infinity;
+      for(let i=0;i<q.length;i++){
+        const t=q[i].readyAt-500;
+        if(t>now&&t<nextAt)nextAt=t;
+      }
+      this._readyGarbageNextAt=nextAt;
+    }
+    const readyGarbage=this._readyGarbageCache;
     // visible rowsより多い => 確実に死ぬ
     const visibleRows=20; // ROWS
     const willKill=readyGarbage>0&&(stackHeight+readyGarbage>=visibleRows);
@@ -10004,14 +10754,21 @@ class GameRenderer{
       const wx=this.mainBX-90;
       // b2bBadgeCont.y に相当する位置 (holdの下、b2bの下あたり)
       const wy=this.mainBY+(settings.uiLayout?.sideUiOffsetY||0)+130;
-      const canvas=this.app.view;
-      const rect=canvas.getBoundingClientRect();
-      const ratioX=rect.width/this.app.screen.width;
-      const ratioY=rect.height/this.app.screen.height;
-      const pc=document.getElementById('pixi-container');
-      const pcRect=pc?pc.getBoundingClientRect():{left:0,top:0};
-      const sx=rect.left-pcRect.left+wx*ratioX;
-      const sy=rect.top-pcRect.top+wy*ratioY;
+      // 矩形はリサイズ・レイアウト変更時のみ再計算（毎フレームの強制リフロー防止）
+      const _layoutKey=(this.app.screen.width)+'x'+(this.app.screen.height)+'x'+(window.innerWidth)+'x'+(window.innerHeight);
+      if(!this._warnRectCache||this._warnRectKey!==_layoutKey){
+        const canvas=this.app.view;
+        const rect=canvas.getBoundingClientRect();
+        const ratioX=rect.width/this.app.screen.width;
+        const ratioY=rect.height/this.app.screen.height;
+        const pc=document.getElementById('pixi-container');
+        const pcRect=pc?pc.getBoundingClientRect():{left:0,top:0};
+        this._warnRectCache={ratioX,ratioY,dl:rect.left-pcRect.left,dt:rect.top-pcRect.top};
+        this._warnRectKey=_layoutKey;
+      }
+      const _rc=this._warnRectCache;
+      const sx=_rc.dl+wx*_rc.ratioX;
+      const sy=_rc.dt+wy*_rc.ratioY;
       this._warnEl.style.left=Math.round(sx)+'px';
       this._warnEl.style.top=Math.round(sy)+'px';
       this._warnEl.style.display='block';
@@ -10023,43 +10780,24 @@ class GameRenderer{
     }
   }
 
-  drawGarbageMeter(){
-    const g=this.gMeterGfx;g.clear();
-    const queue=this.gs.garbageQueue;if(!queue.length){this._prevReadyCount=0;return;}
-    const now=performance.now();
-    g.beginFill(0x111122,0.5);g.drawRect(0,0,10,BOARD_H);g.endFill();
-    let y=BOARD_H;
-    let readyCount=0;
-    let readyLines=0;
-    for(const item of queue){
-      const h=Math.min(item.lines*(CELL*0.85),y);y-=h;
-      const pct=Math.max(0,(item.readyAt-now)/1000);
-      const col=0xff006e;
-      g.beginFill(col,0.85);g.drawRect(0,y,10,h);g.endFill();
-      if(pct<=0){
-        const pulse=0.5+0.5*Math.abs(Math.sin(now*0.008));
-        g.lineStyle(2,0xff006e,pulse);g.drawRect(0,y,10,h);g.lineStyle(0);
-        readyCount++;readyLines+=item.lines;
-      }
-    }
-    // readyCountが増えた瞬間だけワンショット揺れ
-    if(readyCount>(this._prevReadyCount||0)&&settings.shake==='on'){
-      const amp=Math.min(6+readyLines*0.7,14);
-      this.wallBumpX=amp*(Math.random()>0.5?1:-1);
-      setTimeout(()=>{this.wallBumpX*=-0.6;},60);
-    }
-    this._prevReadyCount=readyCount;
-  }
 
   // 相手・BotのゴミゲージをボードLeftに描画（自分と同じ投入/相殺エフェクト付き）
   drawOpponentGarbageMeter(pid){
     const d=this.opBoardData[pid];
     if(!d||!d.gMeterGfx)return;
-    const g=d.gMeterGfx;g.clear();
+    const g=d.gMeterGfx;
     const bh=d.boardH;
     const now=performance.now();
     const queue=Array.isArray(d.garbageQueue)?d.garbageQueue:[];
     const lines=queue.length?queue.reduce((s,x)=>s+(x.lines||0),0):(d.garbageLines||0);
+const _hasCancelFx=!!(d._qpCancelFx&&d._qpCancelFx.length);
+if(!queue.length&&lines===0&&!(d.batchComboBuffer>0)&&!_hasCancelFx){
+if(d._gmEmpty){return;} // 空状態が続くフレームはclear/走査しない
+d._gmEmpty=true;
+}else{
+d._gmEmpty=false;
+}
+g.clear();
     this._drawOpponentCancelFx(d,now);
     if(!queue.length&&lines>0){
       qpMatchGarbageTracks(d,[]);
@@ -10146,22 +10884,33 @@ class GameRenderer{
       const p=(now-fx.start)/200;
       if(p>=1){this._qpCancelFx.splice(i,1);continue;}
       const grow=1+0.22*p;
-      const w=6*grow;
+      const w=8*grow;
       const h=Math.min(fx.lines*CELL*grow,BOARD_H*1.25);
-      const x=-(w-6)/2;
+      const x=-(w-8)/2;
       const y=BOARD_H-h;
       const a=1-p;
+      // 相殺FXもマテリアル付き（明るい左面→右シャドウ→白縁取り）
       gfx.beginFill(0xffffff,0.85*a);gfx.drawRect(x,y,w,h);gfx.endFill();
+      gfx.beginFill(0xdff4ff,0.6*a);gfx.drawRect(x,y,w*0.35,h);gfx.endFill();
+      gfx.beginFill(0x88b8d0,0.45*a);gfx.drawRect(x+w*0.7,y,w*0.3,h);gfx.endFill();
       gfx.lineStyle(1,0xff006e,0.8*a);gfx.drawRect(x,y,w,h);gfx.lineStyle(0);
     }
   }
 
   drawGarbageMeter(){
     if(!this.gMeterGfx)return;
-    this.gMeterGfx.clear();
     const queue = this.gs.garbageQueue || [];
-    
     const now = performance.now();
+    // 軽量化: キューの構成が変わり、かつアニメが完了していれば再描画しない（前の描画を維持）
+    const sig=queue.map(g=>(g.lines||0)+':'+Math.round((g.readyAt||0)/100)).join(',');
+    if(sig!==this._meterSig){this._meterSig=sig;this._meterActiveUntil=now+750;}
+    const cancelActive=this._qpCancelFx&&this._qpCancelFx.length>0;
+    // 投入待ち（readyAt未経過）のチャンクがある間は出現アニメのために毎フレーム再描画する
+    const hasPending=queue.some(g=>(g.readyAt||0)>now);
+    // ready済みゴミはパルス描画があるため、安定後も再描画を維持する
+    const hasReady=queue.some(g=>(g.readyAt||0)<=now);
+    if(now>(this._meterActiveUntil||0)&&!cancelActive&&!hasPending&&!hasReady){ this._drawCancelFx(now); return; }
+    this.gMeterGfx.clear();
     this._drawCancelFx(now);
     let totalLines = 0;
     const MAX_VISIBLE = 20;
@@ -10173,6 +10922,8 @@ class GameRenderer{
     }
     
     if(!this._qpGarbageAnims)this._qpGarbageAnims=new WeakMap();
+    const meterDt=Math.min(50, now-(this._meterLastDraw||now));
+    this._meterLastDraw=now;
     let currentY = BOARD_H;
     let drawnLines = 0;
     for (const g of queue) {
@@ -10182,16 +10933,35 @@ class GameRenderer{
       if(start===undefined){start=now;this._qpGarbageAnims.set(g,now);}
       const t=Math.min(1,(now-start)/320);
       const ease=1-Math.pow(1-t,3);
-      const y=currentY-h-(1-ease)*h;
+      // 相殺で消えた分: 上に残っているバーが落ちてくるアニメーション
+      const targetY=currentY-h-(1-ease)*h;
+      if(g._meterY===undefined)g._meterY=targetY;
+      else g._meterY+=(targetY-g._meterY)*(1-Math.exp(-meterDt/70));
+      const y=g._meterY;
       let col = 0xcccccc;
       const timeLeft = g.readyAt - now;
       if (timeLeft <= 200) col = 0xff006e;
       else if (timeLeft <= 600) col = 0xffbe0b;
+      const mw=10; // さらに25%太く(8→10)
+      // 立体感: ベース→明るい左面→右シャドウ→白枠
       this.gMeterGfx.beginFill(col, 0.85*ease);
-      this.gMeterGfx.drawRect(0, y, 6, h);
+      this.gMeterGfx.drawRect(0, y, mw, h);
       this.gMeterGfx.endFill();
-      this.gMeterGfx.lineStyle(1, 0xffffff, 0.3*ease);
-      this.gMeterGfx.drawRect(0, y, 6, h);
+      const _c=(col>>16)&255,_g=(col>>8)&255,_b=col&255;
+      const lite=((Math.min(255,_c+90))<<16)|((Math.min(255,_g+90))<<8)|(Math.min(255,_b+90));
+      const dark=((Math.max(0,_c-80))<<16)|((Math.max(0,_g-80))<<8)|(Math.max(0,_b-80));
+      // 立体感強化: ハイライト帯→ベース→シャドウ帯→縁取り
+      this.gMeterGfx.beginFill(lite, 0.65*ease);
+      this.gMeterGfx.drawRect(0, y, mw*0.3, h);
+      this.gMeterGfx.endFill();
+      this.gMeterGfx.beginFill(col, 0.85*ease);
+      this.gMeterGfx.drawRect(mw*0.3, y, mw*0.4, h);
+      this.gMeterGfx.endFill();
+      this.gMeterGfx.beginFill(dark, 0.6*ease);
+      this.gMeterGfx.drawRect(mw*0.7, y, mw*0.3, h);
+      this.gMeterGfx.endFill();
+      this.gMeterGfx.lineStyle(1, 0xffffff, 0.45*ease);
+      this.gMeterGfx.drawRect(0, y, mw, h);
       this.gMeterGfx.lineStyle(0);
       currentY -= h;
       drawnLines += lines;
@@ -10206,13 +10976,17 @@ class GameRenderer{
   drawBatchComboMeter(){
     if(!this.batchMeterCont || !batchComboMode) {
       if(this.batchMeterCont) this.batchMeterCont.visible = false;
+      this._batchComboBufCache=-1;
       return;
     }
     const buf = this.gs.batchComboBuffer || 0;
     if(buf <= 0) {
       this.batchMeterCont.visible = false;
+      this._batchComboBufCache=-1;
       return;
     }
+    // buf値が変わった時のみテキスト更新（パルスは毎フレーム維持）
+    this._batchComboBufCache=buf;
     this.batchMeterCont.visible = true;
     const g = this.batchMeterGfx;
     g.clear();
@@ -10231,23 +11005,46 @@ class GameRenderer{
     g.drawRect(0, y, 8, h);
     g.lineStyle(0);
     // テキスト
-    this.batchMeterTxt.text = buf.toString();
+if(this._batchComboTxtCache!==buf.toString()){
+        this._batchComboTxtCache=buf.toString();
+        this.batchMeterTxt.text = buf.toString();
+      }
   }
 
   updateScoreUI(){
-    if(this.scoreTxt)this.scoreTxt.text=this.gs.score.toString().padStart(7,'0');
-    this.linesTxt.text=this.gs.lines.toString();
-    this.levelTxt.text=this.gs.level.toString();
-    if(this.ppsTxt) this.ppsTxt.text = this.gs.pps.toFixed(2);
-    if(this.apmTxt) this.apmTxt.text = this.gs.apm.toFixed(1);
-    if(this.vsTxt) this.vsTxt.text = this.gs.vs.toFixed(1);
-    this.updateVisibleOpponents();
-    this.drawGarbageMeter();
+    // スコアテキストのキャッシュ: 値が変わった時のみ更新
+    const scoreStr=this.gs.score.toString().padStart(7,'0');
+    if(this.scoreTxt && this._scoreTxtCache!==scoreStr){this._scoreTxtCache=scoreStr;this.scoreTxt.text=scoreStr;}
+    if(!this._scoreTxtCache)this._scoreTxtCache=scoreStr;
+    const linesStr=this.gs.lines.toString();
+    if(this._linesTxtCache!==linesStr){this._linesTxtCache=linesStr;this.linesTxt.text=linesStr;}
+    const levelStr=this.gs.level.toString();
+    if(this._levelTxtCache!==levelStr){this._levelTxtCache=levelStr;this.levelTxt.text=levelStr;}
+    if(this.ppsTxt){
+      const ppsStr=this.gs.pps.toFixed(2);
+      if(this._ppsTxtCache!==ppsStr){this._ppsTxtCache=ppsStr;this.ppsTxt.text=ppsStr;}
+    }
+    if(this.apmTxt){
+      const apmStr=this.gs.apm.toFixed(1);
+      if(this._apmTxtCache!==apmStr){this._apmTxtCache=apmStr;this.apmTxt.text=apmStr;}
+    }
+    if(this.vsTxt){
+      const vsStr=this.gs.vs.toFixed(1);
+      if(this._vsTxtCache!==vsStr){this._vsTxtCache=vsStr;this.vsTxt.text=vsStr;}
+    }
+    if(!this._uvoLast||performance.now()-this._uvoLast>=150){this._uvoLast=performance.now();this.updateVisibleOpponents();}
     this.drawBatchComboMeter();
   }
 
   updateB2bBadge(){
-    if(!this.b2bBadgeCont)return;
+    if(!this.b2bBadgeCont){
+      console.log('[B2B badge] b2bBadgeCont is NOT created!');
+      return;
+    }
+    if(!this.b2bBadgeCont.parent){
+      console.log('[B2B badge] no parent! re-adding to root');
+      this.root.addChild(this.b2bBadgeCont);
+    }
     const cnt=this._b2bCount||0;
     if(cnt<1){
       // 解除ポップアニメーション中は消さない（アニメーション側でフェードアウト）
@@ -10256,16 +11053,113 @@ class GameRenderer{
     }
     this.b2bBadgeCont.visible=true;
     this.b2bBadgeCont.alpha=1;
+    if(this.b2bBadgeCont.parent===this.root)this.root.addChild(this.b2bBadgeCont); // 常に最前面
+    console.log('[B2B badge] show cnt='+cnt+' x='+Math.round(this.b2bBadgeCont.x)+' y='+Math.round(this.b2bBadgeCont.y)+' scale='+this.b2bBadgeCont.scale.x.toFixed(2));
     const col=this._b2bBarColor(cnt);
-    this.b2bBadgeNum.style.fill=col;
-    this.b2bBadgeNum.text='x'+cnt;
+    const _wl=(typeof myHasMod==='function')&&myHasMod('warlock');
+    if(_wl){
+      // Warlock: 7セグメント表示に切替
+      this.b2bBadgeNum.visible=false;
+      this.b2bBadgeNum.text='';
+      this.b2bBadgeLbl.text='B2B';
+      this._b2bSparkCont.visible=true;
+      try{
+        if(this._b2b7segCache!==String(cnt))this._drawB2b7seg(cnt);
+      }catch(e){console.warn('[B2B 7seg]',e);this._b2b7segCache='';}
+      this._b2b7segCont.visible=true;
+    }else{
+      this.b2bBadgeNum.visible=true;
+      this.b2bBadgeNum.style.fill=col;
+      this.b2bBadgeNum.text='x'+cnt;
+      this._b2b7segCont.visible=false;
+      this._b2bSparkCont.visible=false;
+    }
     // B2Bが高いほどバッジも大きく、10・20…と10の倍数ごとに1.2倍。サイズ（スケール）は20で頭打ち
     const cEff=Math.min(cnt,20);
-    const badgeScale=(1+Math.min(cEff*0.06,0.5))*Math.pow(1.2,Math.floor(cEff/10));
+    const badgeScale=0.8*(1+Math.min(cEff*0.06,0.5))*Math.pow(1.2,Math.floor(cEff/10));
     this.b2bBadgeCont.scale.set(badgeScale);
     this._b2bBadgeColor=col;
     this._drawB2bBadgeBg(col,0);
     this.b2bBadgeLbl.style.fill=col;
+  }
+
+  // ── Warlock: 7セグメント数字（DSEG7フォント・グロー付き・一桁毎に±10°傾け） ──
+  _drawB2b7seg(cnt){
+    const cont=this._b2b7segCont;
+    cont.visible=true;
+    this._b2b7segCache=String(cnt);
+    cont.removeChildren();
+    this._b2b7segGlows=[];
+    const col=this._b2bBadgeColor||0xffbe0b;
+    // フォント未ロードならロードして再描画
+    try{
+      if(document.fonts&&!document.fonts.check("16px 'DSEG7'")){
+        document.fonts.load("16px 'DSEG7'").then(()=>{
+          this._b2b7segCache='';
+          this._drawB2b7seg(this._b2bCount||cnt||1);
+        }).catch(()=>{});
+      }
+    }catch(e){}
+    const str=String(cnt);
+    // B2Bが貯まる毎にデフォルトから±10°交互に傾ける（一桁毎）
+    const tilt=((cnt%2)?-10:10)*Math.PI/180;
+    const size=22.5;
+    const gap=2;
+    const charW=size*0.62;
+    const totalW=str.length*charW+(str.length-1)*gap;
+    str.split('').forEach((ch,i)=>{
+      const dg=new PIXI.Container();
+      // 発光層（B2B色のストローク+ADDブレンド・毎フレーム脈動。透明化しない）
+      const glow=new PIXI.Text(ch,{fontFamily:'DSEG7',fontSize:size,fill:col,stroke:col,strokeThickness:2.5,fontWeight:'700',padding:8});
+      glow.anchor.set(0.5);glow.blendMode=PIXI.BLEND_MODES.ADD;glow.alpha=0.45;
+      // 本体（白文字+B2B色の枠線）
+      const body=new PIXI.Text(ch,{fontFamily:'DSEG7',fontSize:size,fill:0xffffff,stroke:col,strokeThickness:1,fontWeight:'700',padding:8});
+      body.anchor.set(0.5);
+      dg.addChild(glow);dg.addChild(body);
+      dg.rotation=tilt;
+      dg.x=-totalW/2+charW/2+i*(charW+gap);
+      cont.addChild(dg);
+      (this._b2b7segGlows=this._b2b7segGlows||[]).push(glow);
+    });
+    this._b2b7segCont.visible=true;
+  }
+
+  // ── Warlock: バッジ周りの角丸正方形パーティクル（0.1秒間隔・寿命0.5秒） ──
+  _spawnB2bSpark(){
+    const col=this._b2bBadgeColor||0xffbe0b;
+    const rr=Math.max(8,((col>>16)&255)*0.35), gg=Math.max(8,((col>>8)&255)*0.35), bb=Math.max(8,(col&255)*0.35);
+    const ccol=((rr|0)<<16)|((gg|0)<<8)|(bb|0);
+    const g=new PIXI.Graphics();
+    const sz=3.5+Math.random()*3.5;
+    // 丸みなしの正方形 + 黒い枠線（半分の太さ）
+    g.lineStyle(1,0x000000,0.9);
+    g.beginFill(ccol,0.95);
+    g.drawRect(-sz/2,-sz/2,sz,sz);
+    g.endFill();
+    const a=Math.random()*Math.PI*2;
+    const rad=30+Math.random()*16;
+    g.x=28+Math.cos(a)*rad;
+    g.y=28+Math.sin(a)*rad;
+    this._b2bSparkCont.addChild(g);
+    // バッジ内で常に最前面に表示する
+    this.b2bBadgeCont.addChild(this._b2bSparkCont);
+    this._b2bSparks.push({g,start:performance.now(),dur:500});
+  }
+  _updateB2bSparks(dt){
+    if(!this._b2bSparkCont.visible)return;
+    const now=performance.now();
+    // 0.1秒間隔でスポーン
+    this._b2bSparkAcc=(this._b2bSparkAcc||0)+dt;
+    if(this._b2bSparkAcc>=100){this._b2bSparkAcc=0;this._spawnB2bSpark();}
+    for(let i=this._b2bSparks.length-1;i>=0;i--){
+      const sp=this._b2bSparks[i];
+      const t=(now-sp.start)/sp.dur;
+      if(t>=1){sp.g.destroy();this._b2bSparks.splice(i,1);continue;}
+      // 滑らかに大きくなり→滑らかに小さくなる（透明化しない）
+      const sc=0.35+0.9*Math.sin(t*Math.PI);
+      sp.g.scale.set(Math.max(0.05,sc));
+      sp.g.alpha=1;
+    }
   }
 
   // 前回消去ライン数 (AllSpin / Warlock MOD時のみ)。count<0 は「まだ消していない」= '-'
@@ -10281,11 +11175,13 @@ class GameRenderer{
   }
 
   _drawB2bBadgeBg(col,glitchAmt){
-    this._drawBadgeGfx(this.b2bBadgeBg,this.b2bBadgeDots,col,glitchAmt,28);
+    const _wl=(typeof myHasMod==='function')&&myHasMod('warlock');
+    this._drawBadgeGfx(this.b2bBadgeBg,this.b2bBadgeDots,col,glitchAmt,28,_wl);
   }
 
   // バッジ枠・12点星・グリッチスキャンラインを描く共通ヘルパー（プレイヤー/ボット共用）
-  _drawBadgeGfx(bg,dots,col,glitchAmt,R){
+  // spiky=true: トゲトゲの鋭いスパイク枠（Warlock）
+  _drawBadgeGfx(bg,dots,col,glitchAmt,R,spiky){
     if(!bg)return;
     bg.clear();
     // メイン丸
@@ -10296,6 +11192,22 @@ class GameRenderer{
     // 枠線: 12個の点で構成する星 = 外周12/内周12のギザギザ（角は少し丸める）
     if(dots){
       const g=dots;g.clear();
+      if(spiky){
+        // トゲトゲ: 16本の鋭いスパイク（回転アニメでぐるぐる回る）
+        const N=16,outer=R+7,inner=R-2;
+        g.lineStyle(1.5,col,0.95);
+        for(let i=0;i<N;i++){
+          const a0=(i/N)*Math.PI*2-Math.PI/2;
+          const a1=((i+0.5)/N)*Math.PI*2-Math.PI/2;
+          const a2=((i+1)/N)*Math.PI*2-Math.PI/2;
+          const x0=Math.cos(a0)*inner,y0=Math.sin(a0)*inner;
+          const x1=Math.cos(a1)*outer,y1=Math.sin(a1)*outer;
+          const x2=Math.cos(a2)*inner,y2=Math.sin(a2)*inner;
+          g.moveTo(x0,y0);g.lineTo(x1,y1);g.lineTo(x2,y2);
+        }
+        g.lineStyle(0);
+        return;
+      }
       const N=24; // 12個の点の星 = 外側12 + 内側12 の頂点
       const outer=R+4, inner=R-2;
       const f=0.35; // 角の丸め（エッジ上の割合）
@@ -10371,11 +11283,24 @@ class GameRenderer{
     this._b2bGlitchTime=180; // 180ms グリッチ持続
   }
 
-  // B2B解除時: バッジが少し大きくなり→小さくなり→消える
+  // B2B解除時: バッジが少し大きくなり→小さくなり→消える（ポップ時に白い湯気・バッジは白・文字は黒）
   _popB2bBadge(){
     if(!this.b2bBadgeCont||this._b2bBreakPop)return;
     this.b2bBadgeCont.visible=true;
     this._b2bBreakPop={t:0};
+    // バッジを白に・文字を黒に
+    this._b2bBadgeColor=0x000000;
+    this._drawB2bBadgeBg(0xffffff,0);
+    if(this.b2bBadgeNum)this.b2bBadgeNum.style.fill=0x000000;
+    if(this.b2bBadgeLbl)this.b2bBadgeLbl.style.fill=0x000000;
+    // Warlockの7セグも白地に黒文字に（黒ストローク＝グローは消灯）
+    if(this._b2b7segCont&&this._b2b7segCont.visible){
+      this._b2b7segCache='';
+      try{this._drawB2b7seg(this._b2bCount||0);}catch(e){}
+    }
+    // 白色の湯気をバッジから放出（個別FX倍率）
+    const _fxS=Math.round(10*fxVal('badgeSteam'));
+    for(let i=0;i<_fxS;i++)this._spawnBadgeSteam();
   }
 
   // B2Bカウンター常時グリッチノイズ更新
@@ -10445,8 +11370,10 @@ class GameRenderer{
   _breakB2bLightning(b2bCount){
     if(settings.quality==='low'||settings.quality==='minimum')return;
     if(!b2bCount||b2bCount<5)return;
-    for(let i=0;i<160;i++)this._spawnB2bBar(0xffffff,true);
-    for(let i=0;i<40;i++)this._spawnB2bBlob(0xffffff,true);
+    const _fxB2=fxVal('b2bBurst');
+    if(_fxB2<=0)return;
+    for(let i=0;i<Math.round(160*Math.min(1,_fxB2));i++)this._spawnB2bBar(0xffffff,true);
+    for(let i=0;i<Math.round(40*Math.min(1,_fxB2));i++)this._spawnB2bBlob(0xffffff,true);
   }
 
   // B2B切れ「脱力」エフェクト
@@ -10566,43 +11493,20 @@ class GameRenderer{
   onSpinRotateSparkle(piece,spinType){
     if(settings.particles==='off'||settings.quality==='minimum')return;
     const color=PIECE_COLORS[piece.type]||0xffffff;
-    // Tスピンは紫系アクセント、他は自色
-    const sparkColor=piece.type==='T'?0xee88ff:color;
-    const shape=this.gs.getShape(piece.type,piece.rotation);
-    const n=settings.particles==='high'?4:2;
-    const isMini=spinType&&spinType.startsWith('MINI');
-    // miniは更に少なく
-    const count=isMini?Math.max(1,n-1):n;
-    for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
-      if(!shape[r][c])continue;
-      const dr=piece.y+r-HIDDEN;
-      const px=this.mainBX+(piece.x+c)*CELL+CELL/2;
-      const py=this.mainBY+dr*CELL+CELL/2;
-      for(let i=0;i<count;i++){
-        const g=new PIXI.Graphics();
-        // 星形と小円を混ぜる
-        const sz=Math.random()*1.8+0.6;
-        if(i%2===0){
-          // 小さいひし形（星っぽく）
-          g.beginFill(sparkColor,0.9);
-          g.moveTo(0,-sz*2);g.lineTo(sz*0.6,0);g.lineTo(0,sz*2);g.lineTo(-sz*0.6,0);
-          g.closePath();g.endFill();
-        } else {
-          g.beginFill(sparkColor,0.85);g.drawCircle(0,0,sz);g.endFill();
-        }
-        g.x=px+(Math.random()-0.5)*CELL*0.9;
-        g.y=py+(Math.random()-0.5)*CELL*0.9;
-        this.effectsLayer.addChild(g);
-        const angle=Math.random()*Math.PI*2;
-        const speed=Math.random()*2.2+0.8;
-        this.particles.push({
-          gfx:g,
-          vx:Math.cos(angle)*speed,
-          vy:Math.sin(angle)*speed-1.2,
-          life:0.85,
-          decay:0.045+Math.random()*0.025
-        });
-      }
+    const sc=this._uiScale||1;
+    const cx=this.mainBX+(piece.x+1.5)*CELL*sc;
+    const cy=this.mainBY+(piece.y-HIDDEN+1)*CELL*sc;
+    const n=Math.max(1,Math.round(3*Math.min(1.5,fxRate())));
+    for(let i=0;i<n;i++){
+      const g=this._fxSpriteAcquire('star4',this.effectsLayer,color);
+      const sz=(4+Math.random()*5)*sc;
+      g.width=sz*2;g.height=sz*2;g.alpha=0.9;
+      g.x=cx+(Math.random()-0.5)*CELL*sc*2;
+      g.y=cy+(Math.random()-0.5)*CELL*sc;
+      g.rotation=Math.random()*Math.PI*2;
+      const ang=Math.random()*Math.PI*2;
+      const spd=1.5+Math.random()*3;
+      this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd-2,life:1,decay:0.015+Math.random()*0.01,rot:(Math.random()-0.5)*0.3});
     }
   }
 
@@ -10630,56 +11534,51 @@ class GameRenderer{
       const startY=gs.current.y; // ドロップ前のY
 
       // ★ ハードドロップ: 着地点にアステロイド粒子（白〜薄灰の正方形、3〜5個）
-      if(settings.particles!=='off'&&settings.quality!=='minimum'){
+      const _fxH=fxVal('hardDrop');
+      if(settings.particles!=='off'&&settings.quality!=='minimum'&&_fxH>0){
+        // effectsLayerはunscaledのため盤面描画と同じ_uiScaleを掛ける
+        const fsc=this._uiScale||1;
         // 着地したミノの各マスから3〜5個のアステロイドを散らす
         const asteroidCells=[];
         for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
           if(!shape[r][c])continue;
           const dr=gy+r-HIDDEN;if(dr<0)continue;
-          asteroidCells.push({px:this.mainBX+(gs.current.x+c)*CELL,py:this.mainBY+dr*CELL});
+          asteroidCells.push({px:this.mainBX+(gs.current.x+c)*CELL*fsc,py:this.mainBY+dr*CELL*fsc});
         }
         // 全マス合わせて3〜5個のみ（まびき）
-        const totalAst=3+Math.floor(Math.random()*3);
+        const totalAst=Math.max(1,Math.round((3+Math.floor(Math.random()*3))*Math.min(1.5,_fxH)));
         for(let i=0;i<totalAst;i++){
           const cell2=asteroidCells[Math.floor(Math.random()*asteroidCells.length)];
           if(!cell2)continue;
-          const g=new PIXI.Graphics();
           const sz=Math.random()*3+2.5;
           const grayVal=Math.floor(0xcc+Math.random()*0x33);
           const color=(grayVal<<16)|(grayVal<<8)|grayVal;
           const alpha=0.55+Math.random()*0.35;
-          const pts2=16;
-          g.beginFill(color,alpha);
-          g.moveTo(sz,0);
-          for(let k=1;k<=pts2;k++){const t=(k/pts2)*Math.PI*2;g.lineTo(sz*Math.pow(Math.cos(t),3),sz*Math.pow(Math.sin(t),3));}
-          g.closePath();g.endFill();
-          g.x=cell2.px+Math.random()*CELL;
-          g.y=cell2.py+Math.random()*CELL;
+          const g=this._fxSpriteAcquire('asteroid',this.effectsLayer,color);
+          g.width=sz*2;g.height=sz*2;g.alpha=alpha;
+          g.x=cell2.px+Math.random()*CELL*fsc;
+          g.y=cell2.py+Math.random()*CELL*fsc;
           g.rotation=Math.random()*Math.PI*2;
-          this.effectsLayer.addChild(g);
           const angle=Math.random()*Math.PI*2;
           const speed=1.5+Math.random()*3.5;
-          this.particles.push({gfx:g,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-1.5,life:0.9+Math.random()*0.3,decay:0.04+Math.random()*0.025,rot:(Math.random()-0.5)*0.18});
+          this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-1.5,life:0.9+Math.random()*0.3,decay:0.04+Math.random()*0.025,rot:(Math.random()-0.5)*0.18});
         }
 
         // ★ ハードドロップ時: 盤面内ランダム位置から上へ消えていく白い粒子 3〜5個
         if(dropped>=2){
-          const risingCount=3+Math.floor(Math.random()*3);
+          const risingCount=Math.max(1,Math.round((3+Math.floor(Math.random()*3))*Math.min(1.5,_fxH)));
           for(let i=0;i<risingCount;i++){
-            const g=new PIXI.Graphics();
             const sz=Math.random()*2+1.5;
             const grayVal2=Math.floor(0xcc+Math.random()*0x33);
             const col2=(grayVal2<<16)|(grayVal2<<8)|grayVal2;
-            g.beginFill(col2,0.45+Math.random()*0.35);
-            g.drawRect(-sz/2,-sz/2,sz,sz);
-            g.endFill();
+            const g=this._fxSpriteAcquire('square',this.effectsLayer,col2);
+            g.width=sz;g.height=sz;g.alpha=0.45+Math.random()*0.35;
             // ボード内のランダムなX・着地ミノ付近のY
-            const landingY=this.mainBY+(gy-HIDDEN)*CELL;
-            g.x=this.mainBX+Math.random()*BOARD_W;
-            g.y=landingY-Math.random()*CELL*3;
+            const landingY=this.mainBY+(gy-HIDDEN)*CELL*fsc;
+            g.x=this.mainBX+Math.random()*BOARD_W*fsc;
+            g.y=landingY-Math.random()*CELL*fsc*3;
             g.rotation=Math.random()*Math.PI*2;
-            this.effectsLayer.addChild(g);
-            this.particles.push({gfx:g,vx:(Math.random()-0.5)*0.6,vy:-(0.8+Math.random()*1.8),life:0.7+Math.random()*0.5,decay:0.028+Math.random()*0.018,rot:(Math.random()-0.5)*0.08});
+            this._addFxParticle({gfx:g,_fxSp:true,vx:(Math.random()-0.5)*0.6,vy:-(0.8+Math.random()*1.8),life:0.7+Math.random()*0.5,decay:0.028+Math.random()*0.018,rot:(Math.random()-0.5)*0.08});
           }
         }
       }
@@ -10708,15 +11607,23 @@ class GameRenderer{
 
   // ガラスのキラっ光: 固定マスクでセル内にクリップしながらスライド
   _spawnGlassGlint(piece,shape,ghostY,col){
-    const S=CELL;
+    if(fxVal('glassGlint')<=0)return;
+    const S=CELL*(this._uiScale||1); // effectsLayerはunscaledのため盤面描画と同じ_uiScaleを掛ける
     for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
       if(!shape[r][c])continue;
       const dr=ghostY+r-HIDDEN;if(dr<0)continue;
-      const px=this.mainBX+(piece.x+c)*CELL;
-      const py=this.mainBY+dr*CELL;
-      const cont=new PIXI.Container();
-      cont.x=px;cont.y=py;
-      const streak=new PIXI.Graphics();
+      const px=this.mainBX+(piece.x+c)*CELL*(this._uiScale||1);
+      const py=this.mainBY+dr*CELL*(this._uiScale||1);
+      // プール再利用（mask付きコンテナを使い回すことでstencil切替とGCを削減）
+      if(!this._glintPool)this._glintPool=[];
+      const it=poolPopValid(this._glintPool,'cont')||{};
+      const cont=it.cont||(it.cont=new PIXI.Container());
+      const streak=it.streak||(it.streak=new PIXI.Graphics());
+      const mask=it.mask||(it.mask=new PIXI.Graphics());
+      if(!cont.children.length)cont.addChild(streak);
+      cont.x=px;cont.y=py;cont.alpha=1;cont.visible=true;
+      const streak2=streak;
+      streak2.clear();
       const numStripes=settings.particles==='high'?3:2;
       for(let i=0;i<numStripes;i++){
         const t=(i+0.5)/numStripes;
@@ -10724,19 +11631,18 @@ class GameRenderer{
         const halfW=S*0.12;
         const skew=S*0.55;
         const alpha=i===Math.floor(numStripes/2)?0.65:0.35;
-        streak.beginFill(0xffffff,alpha);
-        streak.moveTo(xCenter-skew/2-halfW,0);
-        streak.lineTo(xCenter-skew/2+halfW,0);
-        streak.lineTo(xCenter+skew/2+halfW,S);
-        streak.lineTo(xCenter+skew/2-halfW,S);
-        streak.closePath();streak.endFill();
+        streak2.beginFill(0xffffff,alpha);
+        streak2.moveTo(xCenter-skew/2-halfW,0);
+        streak2.lineTo(xCenter-skew/2+halfW,0);
+        streak2.lineTo(xCenter+skew/2+halfW,S);
+        streak2.lineTo(xCenter+skew/2-halfW,S);
+        streak2.closePath();streak2.endFill();
       }
-      streak.beginFill(col,0.35);
-      streak.moveTo(2,2);streak.lineTo(S*0.4,2);streak.lineTo(2,S*0.4);
-      streak.closePath();streak.endFill();
-      cont.addChild(streak);
+      streak2.beginFill(col,0.35);
+      streak2.moveTo(2,2);streak2.lineTo(S*0.4,2);streak2.lineTo(2,S*0.4);
+      streak2.closePath();streak2.endFill();
       // マスクはセル位置に固定（cont移動しても動かない）
-      const mask=new PIXI.Graphics();
+      mask.clear();
       mask.beginFill(0xffffff,1);
       mask.drawRect(px+1,py+1,S-2,S-2);
       mask.endFill();
@@ -10745,7 +11651,7 @@ class GameRenderer{
       this.effectsLayer.addChild(cont);
       const vx=0.7+Math.random()*0.5;
       const vy=0.5+Math.random()*0.4;
-      this.particles.push({gfx:cont,vx,vy,life:1.0,decay:0.09+Math.random()*0.03,_mask:mask});
+      this._addFxParticle({gfx:cont,vx,vy,life:1.0,decay:0.09+Math.random()*0.03,_mask:mask,_glint:it});
     }
   }
 
@@ -10771,6 +11677,25 @@ class GameRenderer{
     g.clear();
     const d = this._afterimageData;
     if(!d || this._afterimageAlpha <= 0.01) return;
+    if(d.mode==='trail'){
+      // ハードドロップ軌跡: ピースの各列を開始位置から設置位置まで色付きで描画（上ほど薄く）
+      const shape=d.shape||[];
+      const col=PIECE_COLORS[d.type]||0xffffff;
+      for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
+        if(!shape[r][c])continue;
+        const px=(d.x+c)*CELL;
+        const pyTop=(d.y-d.dist+r-HIDDEN)*CELL;
+        const ph=d.dist*CELL;
+        const top=Math.max(0,pyTop);
+        const cut=top-pyTop;
+        const h=ph-cut;
+        if(h<=0)continue;
+        // 設置位置に近いほど濃い（グラデーション2段）
+        g.beginFill(col,0.28);g.drawRect(px+1,top+1,CELL-2,h-2);g.endFill();
+        g.beginFill(col,0.45);g.drawRect(px+1,pyTop+h-Math.min(CELL,h),CELL-2,Math.min(CELL,h));g.endFill();
+      }
+      return;
+    }
     const shape = d.shape;
     for(let r=0;r<shape.length;r++) for(let c=0;c<shape[r].length;c++){
       if(!shape[r][c]) continue;
@@ -10794,45 +11719,42 @@ class GameRenderer{
     }
   }
 
-  onSpinSparkle(lockX,lockY,pieceType,spinType){
+  // ── ハードドロップ軌跡: 開始位置から設置位置までの残像（ブロック色・ブラー） ──
+  onHardDropAfterimage(piece, dist, shape){
     if(settings.particles==='off')return;
-    const color=PIECE_COLORS[pieceType]||0xffffff;
-    // ロック時の形状取得（回転考慮）
-    const rot=(this.gs._lockRot||0);
-    const shape=(PIECE_SHAPES[pieceType])?.[((rot%4)+4)%4]||PIECE_SHAPES[pieceType]?.[0]||[];
-    const n=settings.particles==='high'?3:2;
-    for(let r=0;r<shape.length;r++)for(let c=0;c<shape[r].length;c++){
-      if(!shape[r][c])continue;
-      const dr=lockY+r-HIDDEN;if(dr<0)continue;
-      const px=this.mainBX+(lockX+c)*CELL+CELL/2;
-      const py=this.mainBY+dr*CELL+CELL/2;
-      for(let i=0;i<n;i++){
-        const g=new PIXI.Graphics();
-        // アステロイド曲線 (4尖頭の外サイクロイド): x=a*cos³t, y=a*sin³t
-        const sz=Math.random()*5+3;
-        const pts=20;
-        // 白グロー
-        g.beginFill(0xffffff,0.5);
-        g.moveTo(sz,0);
-        for(let k=1;k<=pts;k++){const t=(k/pts)*Math.PI*2;g.lineTo(sz*Math.pow(Math.cos(t),3),sz*Math.pow(Math.sin(t),3));}
-        g.closePath();g.endFill();
-        // ミノ色
-        const sz2=sz*0.78;
-        g.beginFill(color,0.9);
-        g.moveTo(sz2,0);
-        for(let k=1;k<=pts;k++){const t=(k/pts)*Math.PI*2;g.lineTo(sz2*Math.pow(Math.cos(t),3),sz2*Math.pow(Math.sin(t),3));}
-        g.closePath();g.endFill();
-        g.x=px+(Math.random()-0.5)*CELL*0.6;
-        g.y=py+(Math.random()-0.5)*CELL*0.6;
-        g.rotation=Math.random()*Math.PI*2;
-        this.effectsLayer.addChild(g);
-        const angle=Math.random()*Math.PI*2;
-        const speed=Math.random()*3.5+1.5;
-        this.particles.push({gfx:g,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-2.5,life:1,decay:0.022+Math.random()*0.018,rot:(Math.random()-0.5)*0.2});
-      }
-    }
+    if(!piece||!(dist>0))return;
+    // ブラーフィルタの確実な適用（ぼかし）
+    try{ if(!this.afterimageGfx.filters||!this.afterimageGfx.filters.length){ this.afterimageGfx.filters=[new PIXI.BlurFilter(8,4)]; } else { this.afterimageGfx.filters[0].strength=8; } }catch(e){}
+    this._afterimageData={
+      mode:'trail',
+      x:piece.x, y:piece.y, type:piece.type, rot:piece.rotation||0, dist,
+      shape:(shape||[]).map(r=>[...r])
+    };
+    this._afterimageAlpha=0.6;
+    this._afterimageLife=320;
+    this.afterimageGfx.visible=true;this.afterimageGfx.alpha=this._afterimageAlpha;
+    this._drawAfterimage();
   }
 
+  onSpinSparkle(lockX,lockY,pieceType,spinType){
+    if(settings.particles==='off')return;
+    // スピン時: 四芒星のカラフルな粒子が盤面上をランダムに彷徨う（10個・2秒・出現時速く徐々に減速）
+    const n=Math.max(0,Math.round(10*fxVal('sparkle')));
+    if(n<=0)return;
+    for(let i2=0;i2<n;i2++){
+      const sz=4+Math.random()*4;
+      const g=this._fxSpriteAcquire('star4',this.effectsLayer,_fxFilmColor());
+      g.width=sz*2;g.height=sz*2;g.alpha=0.8;
+      // 盤面上のランダム位置（effectsLayerはunscaledのためスケールを掛ける）
+      const fsc=this._uiScale||1;
+      const px=this.mainBX+Math.random()*BOARD_W*fsc;
+      const py=this.mainBY+Math.random()*BOARD_H*fsc;
+      g.x=px;g.y=py;g.rotation=Math.random()*Math.PI*2;
+      const ang=Math.random()*Math.PI*2;
+      const spd=6+Math.random()*7; // 出現時は速い
+      this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd,life:1,decay:1/120,drag:0.95,nograv:true,rot:(Math.random()-0.5)*0.006});
+    }
+  }
   endComboLabel(){if(this.comboLabel){this.comboLabel.end();this.comboLabel=null;}}
 
   // CLUTCHエフェクト: 画面上部に横に伸びながら消えるテキスト
@@ -10982,48 +11904,14 @@ class GameRenderer{
 
   onLineClear(cleared,count,spinType,isB2B,combo,ren,allClear,attack,currentB2bCount,cancelledByGarbage){
     this.flashGfx.clear();this._flashAlpha=1;
-    // 消したラインのブロック一つ一つが薄い白の正方形になって落下する
-    if(settings.particles!=='off'&&Array.isArray(cleared)&&cleared.length)this._spawnClearDebris(cleared);
+    // 消したラインのブロック一つ一つが薄い白の正方形になって落下する＋直角三角形が飛び散る
+    // (FXの例外でB2Bバッジ等の後続処理が止まらないよう個別に保護)
+    if(settings.particles!=='off'&&Array.isArray(cleared)&&cleared.length){
+      try{this._spawnClearDebris(cleared);}catch(e){console.error('[FX debris]',e);}
+      try{this._spawnClearTriangles(cleared);}catch(e){console.error('[FX tri]',e);}
+    }
     // 相殺ゴミに使われたラインは薄い青で表示
     if(cancelledByGarbage>0&&cleared.length>0){
-      // キャンセル量を自盤面上に数字表示（showOpponentAttackNumberと同じスタイル）
-      const cancelSz=Math.min(20+cancelledByGarbage*3,52);
-      const cancelSt=new PIXI.TextStyle({
-        fontFamily:"'Arial Black','Impact',sans-serif",fontSize:cancelSz,
-        fill:0x4fc3f7,stroke:0x000000,strokeThickness:3,fontWeight:'900',
-        dropShadow:true,dropShadowColor:0x000000,dropShadowBlur:8
-      });
-      const cancelTxt=new PIXI.Text(`-${cancelledByGarbage}`,cancelSt);
-      cancelTxt.anchor.set(0.5,0.5);
-      const csx=this.mainBX+BOARD_W/2;
-      const csy=this.mainBY+BOARD_H*0.4;
-      cancelTxt.x=csx;cancelTxt.y=csy;cancelTxt.alpha=0;cancelTxt.scale.set(0.2);
-      this.effectsLayer.addChild(cancelTxt);
-      if(!this._customLabels)this._customLabels=[];
-      const cDirs=[{x:0,y:-1},{x:0.7,y:-0.7},{x:1,y:0},{x:0.7,y:0.7},{x:0,y:1},{x:-0.7,y:0.7},{x:-1,y:0},{x:-0.7,y:-0.7}];
-      const cDir=cDirs[Math.floor(Math.random()*cDirs.length)];
-      const cDist=60+Math.random()*40;
-      const cAnim={txt:cancelTxt,startX:csx,startY:csy,targetX:csx+cDir.x*cDist,targetY:csy+cDir.y*cDist,alive:true,popT:0,fadeDelay:1000,fadeT:0,fading:false};
-      this._customLabels.push(cAnim);
-      const cUpdate=()=>{
-        if(!cAnim.alive)return;
-        if(cAnim.popT<1){
-          cAnim.popT=Math.min(1,(cAnim.popT||0)+0.08);
-          const e=1-(1-cAnim.popT)*(1-cAnim.popT);
-          cAnim.txt.x=cAnim.startX+(cAnim.targetX-cAnim.startX)*e;
-          cAnim.txt.y=cAnim.startY+(cAnim.targetY-cAnim.startY)*e;
-          cAnim.txt.scale.set(0.2+0.8*e);cAnim.txt.alpha=e;
-          if(cAnim.popT>=1){cAnim.txt.scale.set(1);cAnim.txt.alpha=1;cAnim.fadeDelay=performance.now()+1000;}
-          requestAnimationFrame(cUpdate);return;
-        }
-        if(!cAnim.fading&&performance.now()<cAnim.fadeDelay){requestAnimationFrame(cUpdate);return;}
-        if(!cAnim.fading){cAnim.fading=true;cAnim.fadeT=0;}
-        cAnim.fadeT+=0.03;cAnim.txt.y-=0.5;cAnim.txt.alpha=Math.max(0,1-cAnim.fadeT);
-        if(cAnim.txt.alpha<=0){cAnim.alive=false;try{cAnim.txt.destroy();}catch(e){}this._customLabels=this._customLabels.filter(l=>l!==cAnim);return;}
-        requestAnimationFrame(cUpdate);
-      };
-      requestAnimationFrame(cUpdate);
-      // 薄い青のラインエフェクト
       if(settings.particles!=='off'){
         cancelledByGarbage=Math.min(cancelledByGarbage,cleared.length);
         for(let i=0;i<cancelledByGarbage;i++){
@@ -11037,16 +11925,13 @@ class GameRenderer{
           this.effectsLayer.addChild(g);
           this.particles.push({gfx:g,vx:0,vy:0,life:1,decay:0.015});
           for(let j=0;j<4;j++){
-            const p=new PIXI.Graphics();
-            p.beginFill(0x4fc3f7,0.6);
-            p.drawRect(-2,-2,4,4);
-            p.endFill();
+            const p=this._fxSpriteAcquire('square',this.effectsLayer,0x4fc3f7);
+            p.width=4;p.height=4;p.alpha=0.6;
             p.x=this.mainBX+Math.random()*BOARD_W;
             p.y=this.mainBY+dr*CELL+Math.random()*CELL;
-            this.effectsLayer.addChild(p);
             const angle=Math.random()*Math.PI*2;
             const sp=0.5+Math.random()*2;
-            this.particles.push({gfx:p,vx:Math.cos(angle)*sp,vy:Math.sin(angle)*sp-1.5,life:0.8,decay:0.02+Math.random()*0.01});
+            this._addFxParticle({gfx:p,_fxSp:true,vx:Math.cos(angle)*sp,vy:Math.sin(angle)*sp-1.5,life:0.8,decay:0.02+Math.random()*0.01});
           }
         }
       }
@@ -11071,32 +11956,11 @@ class GameRenderer{
       setTimeout(()=>{this.tiltTarget=0;},292);
     }
     if(settings.particles!=='off'&&settings.quality!=='minimum'){
-      cleared.forEach(r=>{
-        const dr=r-HIDDEN;if(dr<0)return;
-        const n=count>=4?8:settings.particles==='high'?5:3;
-        for(let c=0;c<getGameCols();c++){
-          for(let i=0;i<n;i++){
-            const g=new PIXI.Graphics();
-            const sz=Math.random()*3+2;
-            const grayVal=Math.floor(0xbb+Math.random()*0x44);
-            const color=(grayVal<<16)|(grayVal<<8)|grayVal;
-            const alpha=0.5+Math.random()*0.3;
-            g.beginFill(color,alpha);
-            g.drawRect(-sz/2,-sz/2,sz,sz);
-            g.endFill();
-            g.x=this.mainBX+c*CELL+Math.random()*CELL;
-            g.y=this.mainBY+dr*CELL+Math.random()*CELL;
-            g.rotation=Math.random()*Math.PI*2;
-            this.effectsLayer.addChild(g);
-            const angle=Math.random()*Math.PI*2;
-            const speed=0.5+Math.random()*2.5;
-            this.particles.push({gfx:g,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-2.5,life:0.7+Math.random()*0.3,decay:0.022+Math.random()*0.014,rot:(Math.random()-0.5)*0.15});
-          }
-        }
-      });
+      // (旧)小さな四角い粒子のバーストは廃止。代わりに直角三角形エフェクト(_spawnClearTriangles)の量を2倍に
       // 消すきっかけのミノの位置から破片ポリゴンを放物線で飛ばす
       const gs=this.gs;
       const lockPieceCells=[];
+      const _lfsc=this._uiScale||1; // effectsLayerはunscaledのため盤面描画と同じ_uiScaleを掛ける
       if(gs._lockX!=null&&gs._lockY!=null){
         const pRot=((gs._lockRot||0)%4+4)%4;
         const pShape=PIECE_SHAPES[gs._lockType]?.[pRot];
@@ -11105,7 +11969,7 @@ class GameRenderer{
             if(!pShape[r][c])continue;
             const dr=gs._lockY+r-HIDDEN;
             if(dr<0)continue;
-            lockPieceCells.push({px:this.mainBX+(gs._lockX+c)*CELL+CELL/2,py:this.mainBY+dr*CELL+CELL/2});
+            lockPieceCells.push({px:this.mainBX+(gs._lockX+c)*CELL*_lfsc+CELL*_lfsc/2,py:this.mainBY+dr*CELL*_lfsc+CELL*_lfsc/2});
           }
         }
       }
@@ -11113,31 +11977,20 @@ class GameRenderer{
         const pieceCol=PIECE_COLORS[gs._lockType]||0xffffff;
         const polyCount=count>=4?18:10;
         for(let i=0;i<polyCount;i++){
-          const g=new PIXI.Graphics();
           const sz=Math.random()*(count>=4?8:5)+3;
           const grayVal=Math.floor(0xaa+Math.random()*0x55);
           const col=(grayVal<<16)|(grayVal<<8)|grayVal;
           const alpha=0.25+Math.random()*0.2;
-          g.beginFill(col,alpha);
-          // ランダム多角形（三角形か四角形）
-          const nVerts=Math.random()<0.5?3:4;
-          const verts=[];
-          for(let j=0;j<nVerts;j++){
-            const a2=(j/nVerts)*Math.PI*2+(Math.random()-0.5)*1.0;
-            const r2=sz*(0.3+Math.random()*0.7);
-            verts.push({x:Math.cos(a2)*r2,y:Math.sin(a2)*r2});
-          }
-          g.moveTo(verts[0].x,verts[0].y);
-          for(let j=1;j<verts.length;j++)g.lineTo(verts[j].x,verts[j].y);
-          g.closePath();g.endFill();
+          // プール済みスプライト（三角/四角をランダムに選択）
+          const g=this._fxSpriteAcquire(Math.random()<0.5?'tri':'square',this.effectsLayer,col);
+          g.width=sz*1.6;g.height=sz*1.6;g.alpha=alpha;
           const cell=lockPieceCells[Math.floor(Math.random()*lockPieceCells.length)];
-          g.x=cell.x+(Math.random()-0.5)*CELL*0.6;
-          g.y=cell.y+(Math.random()-0.5)*CELL*0.6;
+          g.x=cell.px+(Math.random()-0.5)*CELL*0.6;
+          g.y=cell.py+(Math.random()-0.5)*CELL*0.6;
           g.rotation=Math.random()*Math.PI*2;
-          this.effectsLayer.addChild(g);
           const a3=-Math.PI/2+(Math.random()-0.5)*Math.PI*0.6;
           const spd=1.0+Math.random()*3.0;
-          this.particles.push({gfx:g,vx:Math.cos(a3)*spd,vy:Math.sin(a3)*spd,life:0.8+Math.random()*0.4,decay:0.016+Math.random()*0.012,rot:(Math.random()-0.5)*0.12});
+          this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(a3)*spd,vy:Math.sin(a3)*spd,life:0.8+Math.random()*0.4,decay:0.016+Math.random()*0.012,rot:(Math.random()-0.5)*0.12});
         }
       }
       // スピン系: チャンクエフェクト（T以外も含む）
@@ -11241,7 +12094,7 @@ class GameRenderer{
         }
       });
       // 枠バッジ表示
-      if(attack>=4)this.showAttackBadge(attack,'attack');
+      if(attack>=1)this.showAttackBadge(attack,'attack',gs._lockX,gs._lockY);
     }
     // ALL CLEAR spinning text (self-view)
     if(allClear&&this.effectsLayer){
@@ -11270,7 +12123,10 @@ class GameRenderer{
   // ===== REN エスカレーティング・エフェクト =====
   // RENが続くほどよりかっこよくなる
   _triggerRenEffect(ren, cleared){
-    if(ren>=2)this.showAttackBadge(ren,'ren');
+    if(ren>=2){
+      const gs=this.gs;
+      this.showAttackBadge(ren,'ren',gs?gs._lockX:null,gs?gs._lockY:null);
+    }
     if(settings.particles==='off') return;
     const cx=this.mainBX+BOARD_W/2;
     const cy=this._getClearRowsCenterY(cleared);
@@ -11291,7 +12147,7 @@ class GameRenderer{
     const renColor=renColors[colorIdx];
     const intensity=Math.min(1, 0.3+(ren-2)*0.1); // 0.3 ~ 1.0
 
-    // Tier 1 (REN 2-3): 軽いリングバースト
+    // Tier 1 (REN 2-3): 軽いリングバースト（旧rAFループを updateParticlesEtc の _ring 処理に統合）
     if(ren>=2){
       if(settings.quality!=='low'&&settings.quality!=='minimum'){
         const ring=new PIXI.Graphics();
@@ -11299,21 +12155,14 @@ class GameRenderer{
         ring.drawCircle(0,0,8);
         ring.x=cx;ring.y=cy;
         this.effectsLayer.addChild(ring);
-        let rr=8,ra=0.9;
-        const expandRing=()=>{
-          rr+=8+ren*0.8;ra-=0.055+ren*0.005;
-          ring.clear();ring.lineStyle(2+ren*0.3,renColor,Math.max(0,ra));
-          ring.drawCircle(0,0,rr);
-          if(ra>0)requestAnimationFrame(expandRing);else try{ring.destroy();}catch(e){}
-        };
-        requestAnimationFrame(expandRing);
+        this._addFxParticle({gfx:ring,vx:0,vy:0,life:1,decay:0,_ring:{rr:8,vr:(8+ren*0.8)/16.7,ra:0.9,va:(0.055+ren*0.005)/16.7,lw:2+ren*0.3,col:renColor}});
       }
     }
 
     // Tier 2 (REN 4+): 四方に光の柱
     if(ren>=4&&settings.particles==='high'){
       const dirs=[[0,-1],[0,1],[-1,0],[1,0]];
-      const n=Math.min(ren, 8);
+      const n=Math.max(1,Math.floor(Math.min(ren, 8)/2));
       dirs.forEach(([dx,dy])=>{
         for(let i=0;i<n;i++){
           const g=new PIXI.Graphics();
@@ -11334,9 +12183,9 @@ class GameRenderer{
     if(ren>=6&&settings.quality!=='low'&&settings.quality!=='minimum'){
       // Board edge glow flash
       if(this.boardBorder){
-        this.boardBorder.clear();
-        this.boardBorder.lineStyle(3,renColor,0.95);
-        this.boardBorder.drawRect(-2,0,BOARD_W+4,BOARD_H+4);
+        this.boardBorder.tint=renColor;
+        this.boardBorder.alpha=0.95;
+
         this._borderNormal=false;
         setTimeout(()=>{if(this.boardBorder){this._borderNormal=false;}},150);
       }
@@ -11347,7 +12196,7 @@ class GameRenderer{
       this.flashGfx.endFill();
       // 螺旋パーティクル
       if(settings.particles==='high'){
-        const spiralN=Math.floor(8+ren*1.5);
+        const spiralN=Math.floor((8+ren*1.5)/2);
         for(let i=0;i<spiralN;i++){
           const angle=(i/spiralN)*Math.PI*2;
           const r2=30+ren*5;
@@ -11370,30 +12219,24 @@ class GameRenderer{
       this._b2bCount=Math.max(this._b2bCount||0, 5); // force intense lightning color
       // Massive burst from center
       if(settings.particles==='high'){
-        const n=40;
+        const n=20;
         for(let i=0;i<n;i++){
-          const g=new PIXI.Graphics();
           const sz=Math.random()*7+2;
-          g.beginFill(i%3===0?0xffffff:renColor, 0.95);
-          if(i%2===0){g.drawCircle(0,0,sz);}
-          else{g.moveTo(0,-sz*2.5);g.lineTo(sz*0.5,0);g.lineTo(0,sz*2.5);g.lineTo(-sz*0.5,0);g.closePath();}
-          g.endFill();
+          const g=this._fxSpriteAcquire(i%2===0?'circle':'glow',this.effectsLayer,i%3===0?0xffffff:renColor);
+          g.width=sz*2;g.height=sz*2;g.alpha=0.95;
           g.x=cx+(Math.random()-0.5)*BOARD_W;
           g.y=cy+(Math.random()-0.5)*BOARD_H*0.6;
-          this.effectsLayer.addChild(g);
           const angle=Math.random()*Math.PI*2;
           const speed=4+Math.random()*8;
-          this.particles.push({gfx:g,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-4,life:1,decay:0.018+Math.random()*0.018});
+          this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-4,life:1,decay:0.018+Math.random()*0.018});
         }
-        // Shockwave rings
+        // Shockwave rings（旧rAFループを統合）
         for(let k=0;k<3;k++){
           setTimeout(()=>{
+            if(!this.effectsLayer)return;
             const sw=new PIXI.Graphics();sw.lineStyle(3+k,renColor,0.9);sw.drawCircle(0,0,6);
             sw.x=cx;sw.y=cy;this.effectsLayer.addChild(sw);
-            let sr=6,sa=0.9;
-            const swT=()=>{sr+=10+k*4;sa-=0.055;sw.clear();sw.lineStyle(3+k,renColor,Math.max(0,sa));sw.drawCircle(0,0,sr);
-              if(sa>0)requestAnimationFrame(swT);else try{sw.destroy();}catch(e){}};
-            requestAnimationFrame(swT);
+            this._addFxParticle({gfx:sw,vx:0,vy:0,life:1,decay:0,_ring:{rr:6,vr:(10+k*4)/16.7,ra:0.9,va:0.055/16.7,lw:3+k,col:renColor}});
           }, k*80);
         }
       }
@@ -11600,6 +12443,71 @@ class GameRenderer{
   }
 
   // B2B 雷エフェクト: 枠の周囲をジグザグの雷が走る + 稲妻ボルトを発射
+  // ── ブルーム: 盤面を半分解像度RTに描いてブラー+ADD合成 ──
+  // ── 耐久ブロック脈動: 数字ブロックのみを毎フレーム軽量再描画 ──
+  // 盤面の軽量ハッシュ（変化検出用・全セル走行は低コスト）
+  _boardHash(){
+    const gs=this.gs;
+    if(gs&&typeof gs._boardHash==='function')return gs._boardHash();
+    return 0;
+  }
+  _updateDurablePulse(){
+    const dg=this._pulseGfx;if(!dg)return;
+    const b=this.gs?this.gs.board:null;
+    if(!b){if(this._durableHad){dg.clear();this._durableHad=false;}return;}
+    const now=performance.now();
+    const pulse=0.5+0.5*Math.sin(now*0.003);
+    const d1=[0xcc2266,0xbb2277,0xaa2288,0x992299,0x8822aa,0x772299,0x6633aa,0x5544bb,0x4433cc,0x3322dd];
+    const d2=[0xaa2288,0x992299,0x8822aa,0x772299,0xcc2266,0xbb2277,0x5544bb,0x4455cc,0x3344dd,0x2233ee];
+    if(this._durableHad===false&&!this._hasDurable){return;} // 耐久ブロックが盤面に無い間は走査・clearをスキップ
+    dg.clear();
+    let any=false;
+    for(let r=0;r<b.length;r++){
+      const row=b[r];if(!row)continue;
+      for(let c=0;c<row.length;c++){
+        const v=row[c];
+        if(typeof v!=='number'||v<1||v>10)continue;
+        const c1=d1[v-1],c2=d2[v-1];
+        const r1=(c1>>16)&0xff,g1=(c1>>8)&0xff,b1=c1&0xff;
+        const r2=(c2>>16)&0xff,g2=(c2>>8)&0xff,b2=c2&0xff;
+        const r3=Math.floor(r1+(r2-r1)*pulse);
+        const g3=Math.floor(g1+(g2-g1)*pulse);
+        const b3=Math.floor(b1+(b2-b1)*pulse);
+        const col=(r3<<16)|(g3<<8)|b3;
+        const sz=CELL-1,dy=(r-HIDDEN)*CELL;
+        dg.beginFill(col,1);dg.drawRect(c*CELL+1,dy+1,sz-1,sz-1);dg.endFill();
+        dg.beginFill(0xffffff,0.35);dg.drawRect(c*CELL+1,dy+1,sz-1,3);dg.drawRect(c*CELL+1,dy+1,3,sz-1);dg.endFill();
+        dg.beginFill(0x000000,0.4);dg.drawRect(c*CELL+1,dy+sz-2,sz-1,2);dg.drawRect(c*CELL+sz-2,dy+1,2,sz-1);dg.endFill();
+        if(settings.quality!=='low'&&settings.quality!=='minimum'){dg.lineStyle(1,col,0.45);dg.drawRect(c*CELL+1,dy+1,sz-1,sz-1);dg.lineStyle(0);}
+        any=true;
+      }
+    }
+    this._hasDurable=any;
+    this._durableHad=any;
+  }
+
+
+  // ── ブルーム: 盤面を半分解像度RTに描いてブラー+ADD合成 ──
+  _updateBloom(){
+    const spr=this._bloomSpr;
+    if(!spr)return;
+    const mode=(settings&&settings.bloom)||'off';
+    if(mode==='off'||settings.quality==='minimum'){ if(spr.visible)spr.visible=false; return; }
+    spr.visible=true;
+    spr.alpha=mode==='high'?0.95:0.6;
+    // optBloomHalf: 2フレームに1回のみブルーム描画（visible/alphaは毎フレーム維持）
+    if(settings.optBloomHalf&&this._frameCounter===0)return;
+    try{
+      const rt=this._bloomRt;
+      this.app.renderer.render(this.boardWrap,{renderTexture:rt,clear:true});
+      if(!this._bloomBlurSet){
+        this._bloomBlurSet=true;
+        const f=spr.filters&&spr.filters[0];
+        if(f)f.blur=mode==='high'?18:12;
+      }
+    }catch(e){}
+  }
+
   // ── ブロック設置: 四芒星の白マークが3〜4個フェードアウト ──
   _star4Texture(){
     if(this._star4Tex)return this._star4Tex;
@@ -11627,23 +12535,32 @@ class GameRenderer{
   onLockStar(cells){
     if(settings.particles==='off')return;
     if(!Array.isArray(cells)||!cells.length)return;
-    if(!this._lockStarGfx){
-      this._lockStarGfx=new PIXI.Graphics();
-      this.root.addChild(this._lockStarGfx);
+    if(!this._lockStarCont){
+      this._lockStarCont=new PIXI.Container();
+      this.root.addChild(this._lockStarCont);
       this._lockStars=[];
+      this._lockStarPool=[];
     }
+    const _fr=fxRate(); if(_fr<=0)return;
     const sc=this._uiScale||1;
     const cell=CELL*sc;
-    const n=4;
+    const n=Math.max(1,Math.round(4*Math.min(1.5,_fr)));
     for(let i=0;i<n;i++){
       const c=cells[Math.floor(Math.random()*cells.length)];
       const ang=Math.random()*Math.PI*2; // 全方向に散らばる
       const spd=0.04+Math.random()*0.08;
+      // プール済みstar4スプライト（旧Graphicsの毎フレームdrawPolygonを廃止）
+      let sp=poolPopValid(this._lockStarPool);
+      if(!sp){sp=new PIXI.Sprite(fxTexture('star4'));sp.anchor.set(0.5);sp.tint=0xffffff;}
+      sp.visible=true;sp.alpha=1;sp.tint=0xffffff;
+      sp.x=this.mainBX+c.x*cell+cell/2+(Math.random()*2-1)*cell*0.25;
+      sp.y=this.mainBY+(c.y-HIDDEN)*cell+cell/2;
+      const size=cell*(0.45+Math.random()*0.35)*(0.5+Math.random()*0.5); // 今の50%までランダム
+      sp.width=size;sp.height=size;
+      sp.rotation=(Math.random()*2-1)*0.3;
+      this._lockStarCont.addChild(sp);
       this._lockStars.push({
-        x:this.mainBX+c.x*cell+cell/2+(Math.random()*2-1)*cell*0.25,
-        y:this.mainBY+(c.y-HIDDEN)*cell+cell/2,
-        size:cell*(0.45+Math.random()*0.35),
-        rot:(Math.random()*2-1)*0.3,
+        sp,
         life:1, decay:1/(300+Math.random()*150), // 早めに消える
         vx:Math.cos(ang)*spd, vy:Math.sin(ang)*spd
       });
@@ -11651,89 +12568,122 @@ class GameRenderer{
   }
   _updateLockStars(dt){
     if(!this._lockStars||!this._lockStars.length)return;
-    const g=this._lockStarGfx;g.clear();
     for(let i=this._lockStars.length-1;i>=0;i--){
       const p=this._lockStars[i];
       p.life-=p.decay*dt;
-      if(p.life<=0){this._lockStars.splice(i,1);continue;}
-      p.y+=p.vy*dt;
-      const a=p.life*0.45; // 薄め
-      // 四芒星ポリゴン（外R・内0.35R・8頂点）
-      const R=p.size/2, r2=R*0.35;
-      const pts=[];
-      for(let k=0;k<8;k++){
-        const ang=-Math.PI/2+k*Math.PI/4+p.rot;
-        const rr=k%2===0?R:r2;
-        pts.push(p.x+Math.cos(ang)*rr, p.y+Math.sin(ang)*rr);
+      if(p.life<=0||p.sp.destroyed){
+        p.sp.visible=false;
+        if(!p.sp.destroyed){if(!this._lockStarPool)this._lockStarPool=[];this._lockStarPool.push(p.sp);}
+        this._lockStars.splice(i,1);continue;
       }
-      g.beginFill(0xffffff,a);
-      g.drawPolygon(pts);
-      g.endFill();
+      p.sp.y+=p.vy*dt;
+      p.sp.alpha=p.life*0.45; // 薄め
     }
   }
 
   // ── ライン消去デブリ: 消したブロックが薄い白の正方形になって落下（少し傾く）。QPではm加速度の影響を受ける ──
   _spawnClearDebris(cleared){
-    if(!this._debrisLogged){ this._debrisLogged=true; console.log('[DEBRIS] spawn, rows=',cleared&&cleared.length); }
+    if(fxRate()<=0)return;
+    const _fxD=fxVal('debris');
+    if(_fxD<=0)return;
     if(!this._debrisCont){
       this._debrisCont=new PIXI.Container();
       this.root.addChild(this._debrisCont);
       this._debrisParticles=[];
-      this._debrisGfx=new PIXI.Graphics();
-      this._debrisCont.addChild(this._debrisGfx);
+      this._debrisPool=[];
     }
     const sc=this._uiScale||1;
     const cell=CELL*sc;
     const cols=getGameCols();
     for(const ry of cleared){
       const py=this.mainBY+(ry-HIDDEN)*cell; // 盤面描画と同じ(r-HIDDEN)マッピング
+      const _frGate=Math.min(1,fxRate())*Math.min(1,_fxD);
       for(let cx=0;cx<cols;cx++){
         if(this._debrisParticles.length>140)break;
+        if(Math.random()>_frGate)continue;
+        // プール済みスプライト（白い四角・tintなし）。旧Graphicsの毎フレームdrawPolygonを廃止
+        let sp=poolPopValid(this._debrisPool);
+        if(!sp){sp=new PIXI.Sprite(fxTexture('square'));sp.anchor.set(0.5);}
+        sp.visible=true;sp.alpha=1;sp.scale.set(1);sp.rotation=0;sp.tint=0xffffff;
+        sp.x=this.mainBX+cx*cell+cell/2+(Math.random()*2-1)*cell*0.2;
+        sp.y=py+cell/2;
+        sp.width=cell;sp.height=cell;
+        sp.rotation=(Math.random()*2-1)*(5*Math.PI/180); // 回転は±5°まで
+        this._debrisCont.addChild(sp);
+        // ランダムな方向にほんの少しだけ進みながら0.4秒ほどでフェードアウト
+        const _da=Math.random()*Math.PI*2;
+        const _ds=0.02+Math.random()*0.05;
         this._debrisParticles.push({
-          x:this.mainBX+cx*cell+cell/2+(Math.random()*2-1)*cell*0.2,
-          y:py+cell/2,
-          vx:(Math.random()*2-1)*0.06,
-          vy:-0.02-Math.random()*0.08,
-          size:cell, // ミノと同じサイズ
-          rot:(Math.random()*2-1)*(5*Math.PI/180), // 回転は±5°まで
+          sp,
+          vx:Math.cos(_da)*_ds,
+          vy:Math.sin(_da)*_ds,
           rotV:0,
           life:1,
-          decay:1/(800+Math.random()*400),
+          decay:1/(400+Math.random()*100), // 約0.4秒でフェードアウト
           a:0.15+Math.random()*0.13 // 薄め
         });
       }
     }
   }
+  _spawnClearTriangles(cleared){
+    if(fxRate()<=0)return;
+    const _fxT=fxVal('triangles');
+    if(_fxT<=0)return;
+    const rows=Array.isArray(cleared)?cleared.filter(r=>r!=null):[];
+    if(!rows.length)return;
+    for(let i=0;i<Math.round(20*_fxT);i++){ // 個別FX倍率を適用
+      const sz=3.5+Math.random()*4;
+      // フィルム風カラーを白に強く寄せて可視性確保（×0.55の暗色は盤面上で見えなかった）
+      const col=this._lighten(_fxFilmColor(),0.65);
+      const g=this._fxSpriteAcquire('tri',this.effectsLayer,col);
+      g.width=sz;g.height=sz;g.alpha=0.85;
+      const r=rows[Math.floor(Math.random()*rows.length)];
+      const dr=Math.max(0,r-HIDDEN);
+      const fsc=this._uiScale||1;
+      g.x=this.mainBX+Math.random()*BOARD_W*fsc;
+      g.y=this.mainBY+dr*CELL*fsc+Math.random()*CELL*fsc;
+      g.rotation=Math.random()*Math.PI*2;
+      const ang=Math.random()*Math.PI*2;
+      const spd=2+Math.random()*4;
+      // decayはフレームベースのため高FPSで一瞬で消えていた → 寿命を大幅延長
+      this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd-1.2,life:1,decay:0.012+Math.random()*0.01,rot:(Math.random()-0.5)*0.35});
+    }
+  }
   _updateClearDebris(dt){
     if(!this._debrisParticles||!this._debrisParticles.length)return;
-    const g=this._debrisGfx;g.clear();
     const qp=typeof quickPlayMode!=='undefined'&&quickPlayMode;
     const cs=qp?(Math.max(0,qpStarSpeed||0)):0;
-    const flow=qp?(10+cs*300)*(dt/1000):0; // QPではm加速度の影響で下へ流される
+    const flow=qp?(10+cs*300)*0.5*(dt/1000):0; // QPではm加速度の影響で下へ流される（影響は1/2）
     for(let i=this._debrisParticles.length-1;i>=0;i--){
       const p=this._debrisParticles[i];
       p.life-=p.decay*dt;
-      if(p.life<=0){this._debrisParticles.splice(i,1);continue;}
-      p.vy+=0.0011*dt; // 重力
-      p.x+=p.vx*dt;
-      p.y+=p.vy*dt+flow;
-      p.rot+=p.rotV*dt;
+      if(p.life<=0||p.sp.destroyed){
+        p.sp.visible=false;
+        if(!p.sp.destroyed){if(!this._debrisPool)this._debrisPool=[];this._debrisPool.push(p.sp);}
+        this._debrisParticles.splice(i,1);continue;
+      }
+      p.sp.x+=p.vx*dt;
+      p.sp.y+=p.vy*dt+flow;
       const a=p.a*p.life;
-      if(a<=0.01)continue;
-      const h=p.size/2, ct=Math.cos(p.rot), st=Math.sin(p.rot);
-      const c1x=h*ct-h*st, c1y=h*st+h*ct;
-      const c2x=-h*ct-h*st, c2y=-h*st+h*ct;
-      const c3x=-h*ct+h*st, c3y=-h*st-h*ct;
-      const c4x=h*ct+h*st, c4y=h*st-h*ct;
-      g.beginFill(0xffffff,a);
-      g.drawPolygon([p.x+c1x,p.y+c1y,p.x+c2x,p.y+c2y,p.x+c3x,p.y+c3y,p.x+c4x,p.y+c4y]);
-      g.endFill();
+      p.sp.alpha=Math.max(0,Math.min(1,a));
     }
   }
 
   // B2B: 枠の稲妻の代わりに「90度に2〜3回折れた光る棒」を盤面より上に放出
   // 1-6b2b=黄緑 / 7-20b2b=黄 / 21-?=赤。放出（途切れ）時は白
   _b2bBarColor(b2bCount){
+    if(typeof myHasMod==='function'&&myHasMod('warlock')){
+      // 赤紫⇔濃いピンクを10ライン毎に入れ替え。各10の間はグラデーションで推移
+      const idx=Math.max(0,b2bCount-1);
+      const block=Math.floor(idx/10);
+      const t=Math.min(1,(idx%10)/9);
+      const A=0xc2185b, B=0xff1493; // 赤紫 / 濃いピンク
+      const [c0,c1]=(block%2===0)?[A,B]:[B,A];
+      const r=Math.round(((c0>>16)&255)+((((c1>>16)&255)-((c0>>16)&255))*t));
+      const g=Math.round(((c0>>8)&255)+((((c1>>8)&255)-((c0>>8)&255))*t));
+      const b=Math.round((c0&255)+(((c1&255)-(c0&255))*t));
+      return (r<<16)|(g<<8)|b;
+    }
     if(b2bCount>=100){
       // 100→200: 水色→金色
       const t=Math.min(1,(b2bCount-100)/100);
@@ -11748,7 +12698,33 @@ class GameRenderer{
     }
     return b2bCount>=7?0xffd700:0x9dff2e;
   }
-  _spawnB2bBar(color,white){
+  // 相手盤面「本体」のワールド矩形。next/hold/ラベル等を含まない盤面描画領域そのもの。
+  // （cont全体のgetBoundsはNEXT/HOLD/文字まで含むため、それを使うとデブリが大きく・上にずれる）
+  _opBoardBounds(d){
+    try{
+      if(d&&d.cont&&d.cont.parent){
+        const tl=d.cont.toGlobal(new PIXI.Point(0,0));
+        const csx=d.cont.scale.x||1,csy=d.cont.scale.y||1;
+        const w=(d.boardW||0)*csx,h=(d.boardH||0)*csy;
+        if(w>1&&h>1)return {x:tl.x,y:tl.y,width:w,height:h};
+      }
+    }catch(e){}
+    const csx=d&&d.cont?(d.cont.scale.x||1):1;
+    const csy=d&&d.cont?(d.cont.scale.y||1):1;
+    return {x:d?d.origX:0,y:d?d.origY:0,width:(d?d.boardW:0)*csx,height:(d?d.boardH:0)*csy};
+  }
+  // B2Bバッジ中心（root座標）。バッジ非表示時はバッジの定位置を返す
+  _b2bBadgeOrigin(){
+    const cont=this.b2bBadgeCont;
+    if(cont&&cont.visible){
+      const bsc=cont.scale.x||1;
+      return {x:cont.x+28*bsc,y:cont.y+28*(cont.scale.y||1)};
+    }
+    const sOffY=this._b2bBadgeSOffY!=null?this._b2bBadgeSOffY:90;
+    return {x:this.mainBX-90+28,y:this.mainBY+sOffY+28};
+  }
+  _spawnB2bBar(color,white,origin,rect){
+    if(Math.random()>Math.min(1,fxRate()))return;
     if(!this._b2bBarCont){
       this._b2bBarCont=new PIXI.Container();
       this.root.addChild(this._b2bBarCont);
@@ -11757,25 +12733,50 @@ class GameRenderer{
     const sc=this._uiScale||1;
     const bw=BOARD_W*sc,bh=BOARD_H*sc;
     const bx=this.mainBX,by=this.mainBY;
-    // 左右の枠上に配置
-    const side=Math.floor(Math.random()*2);
-    let sx,sy;
-    if(side===0){sx=bx;sy=by+Math.random()*bh;}
-    else{sx=bx+bw;sy=by+Math.random()*bh;}
-    const segLen=(7+Math.random()*11)*sc; // 大きさは半分
-    const bends=2+Math.floor(Math.random()*2); // 90度に2〜3回折れる
-    let x=sx,y=sy;
-    let dir=Math.floor(Math.random()*4);
-    const pts=[[x,y]];
-    for(let i=0;i<=bends;i++){
-      if(dir===0)x+=segLen;else if(dir===1)y+=segLen;else if(dir===2)x-=segLen;else y-=segLen;
-      pts.push([x,y]);
-      dir=(dir+(Math.random()<0.5?1:3))%4;
+    let pts;
+    let ox,oy; // 放出基準点
+    if(origin){
+      // origin指定: バッジ等の「周囲」のランダム位置に出現し、90度に2〜3回折れた棒になる
+      ox=origin.x;oy=origin.y;
+      const ang0=Math.random()*Math.PI*2;
+      const rad=(24+Math.random()*18)*sc;
+      let x=ox+Math.cos(ang0)*rad,y=oy+Math.sin(ang0)*rad;
+      const segLen=(6+Math.random()*9)*sc;
+      const bends=2+Math.floor(Math.random()*2);
+      let ang=ang0+(Math.random()-0.5)*1.2;
+      const side=Math.random()<0.5?1:-1;
+      pts=[[x,y]];
+      for(let i=0;i<=bends;i++){
+        const len=segLen*(0.7+Math.random()*0.6);
+        x+=Math.cos(ang)*len;y+=Math.sin(ang)*len;
+        pts.push([x,y]);
+        ang+=side*Math.PI/2;
+      }
+    }else{
+      // 左右の枠上に配置し、枠に沿ってジグザグに走る棒（散らばらない）。rect指定時はその盤面の枠
+      const R=rect||{x:bx,y:by,width:bw,height:bh};
+      const side=Math.floor(Math.random()*2);
+      const edgeX=side===0?R.x:R.x+R.width;
+      const inward=side===0?1:-1;
+      const segLen=(7+Math.random()*11)*sc; // 大きさは半分
+      const bends=2+Math.floor(Math.random()*2); // 90度に2〜3回折れる
+      let sy=R.y+segLen*2+Math.random()*Math.max(1,R.height-segLen*4);
+      let x=edgeX,y=sy;
+      let alongVert=true; // 枠に沿って縦→折れで横→縦…
+      let inDir=inward;
+      pts=[[x,y]];
+      for(let i=0;i<=bends;i++){
+        const len=segLen*(0.7+Math.random()*0.6);
+        if(alongVert){ y+=len; } else { x+=inDir*len; inDir=-inDir; }
+        pts.push([x,y]);
+        alongVert=!alongVert;
+      }
     }
     // プール再利用（20倍の量でもGCが溜まらないように）
-    let g=white?null:(this._b2bBarPool&&this._b2bBarPool.pop());
+    let g=white?null:poolPopValid(this._b2bBarPool);
     if(!g){ g=new PIXI.Graphics(); g.blendMode=PIXI.BLEND_MODES.ADD; }
     g.visible=true;g.clear();
+    g.x=0;g.y=0;g.rotation=0;g.alpha=1; // プール再利用時は位置・回転・透明度をリセット（旧ドリフトが残ると散らばる/画面外になる）
     // 光る色合い: 外側グロー→中間→明るいコアの3重ストローク
     const col=white?0xffffff:color;
     const core=white?0xffffff:this._lighten(col,0.55);
@@ -11789,12 +12790,21 @@ class GameRenderer{
     g.moveTo(pts[0][0],pts[0][1]);
     for(const [px,py] of pts.slice(1))g.lineTo(px,py);
     this._b2bBarCont.addChild(g);
+    // バッジ（不透明な円・毎フレーム最前面化される）の裏に隠れないよう棒コンテナを最前面へ
+    if(this.b2bBadgeCont&&this.b2bBadgeCont.parent===this.root&&this._b2bBarCont.parent===this.root){
+      this.root.addChild(this._b2bBarCont);
+    }
     // m加速度が出た瞬間の下がる速度を決める（大きいほど即座に下がる）
     const cs=Math.max(0,qpStarSpeed||0);
     let vx0,vy0;
-    if(white){
-      // 放出: 盤面中心から外へ飛び散る
-      const dx=sx-(bx+bw/2), dy=sy-(by+bh/2);
+    if(origin){
+      // origin指定: 出現位置からほぼ動かず、わずかにランダム漂ってその場でフェードアウト
+      const drift=0.008+Math.random()*0.02;
+      vx0=(Math.random()*2-1)*drift;
+      vy0=(Math.random()*2-1)*drift;
+    }else if(white){
+      // 放出: 盤面中心から外へ飛び散る（棒の発生位置基準）
+      const dx=pts[pts.length-1][0]-(bx+bw/2), dy=pts[pts.length-1][1]-(by+bh/2);
       const dd=Math.sqrt(dx*dx+dy*dy)||1;
       const burst=0.18+Math.random()*0.22;
       vx0=(dx/dd)*burst+(Math.random()*2-1)*0.05;
@@ -11806,20 +12816,79 @@ class GameRenderer{
     this._b2bBars.push({g,life:1,decay:1/700,ph:Math.random()*Math.PI*2,
       vx:vx0,vy:vy0,grav:false});
   }
+  // ── 汎用スプライトプール（Graphicsの都度生成/破棄を排除しバッチングを効かせる） ──
+  _fxSpriteAcquire(kind,parent,tint,blendMode){
+    if(!this._fxSpritePool)this._fxSpritePool=[];
+    return fxPoolAcquire(this._fxSpritePool,kind,parent||this.effectsLayer,tint,blendMode);
+  }
+  _fxSpriteRelease(sp){
+    if(!this._fxSpritePool)this._fxSpritePool=[];
+    fxPoolRelease(this._fxSpritePool,sp);
+  }
+  // this.particles への追加（上限超過時は追加済みの粒子を必ず解放して孤立を防ぐ）
+  _addFxParticle(p){
+    if(this.particles.length>=FX_PARTICLE_MAX){
+      // スポーン側は addChild 済みで呼ぶため、ここで必ず親から除去/プール返却する
+      this._releaseFxParticle(p);
+      return false;
+    }
+    this.particles.push(p);return true;
+  }
+  // 粒子の解放（プール対象はプールへ、それ以外は破棄）
+  _releaseFxParticle(p){
+    if(!p)return;
+    if(p._fxSp){this._fxSpriteRelease(p.gfx);}
+    else if(p._glint){
+      // mask+streak付きコンテナは再利用のためプールへ（cont・maskの両方を親から必ず除去）
+      const it=p._glint;
+      try{if(p.gfx.parent)p.gfx.parent.removeChild(p.gfx);}catch(e){}
+      try{if(it.mask&&it.mask.parent)it.mask.parent.removeChild(it.mask);}catch(e){}
+      p.gfx.mask=null;
+      p.gfx.visible=false;
+      if(!this._glintPool)this._glintPool=[];
+      if(this._glintPool.length<64)this._glintPool.push(it);
+    }
+    else if(p._mask){try{if(p.gfx.parent)p.gfx.parent.removeChild(p.gfx);}catch(e){}try{p._mask.destroy();}catch(e){}try{p.gfx.destroy();}catch(e){}}
+    else{try{if(p.gfx.parent)p.gfx.parent.removeChild(p.gfx);}catch(e){}try{p.gfx.destroy();}catch(e){}}
+  }
   _lighten(col,t){
     const r=(col>>16)&255,g1=(col>>8)&255,b=col&255;
     const r2=Math.round(r+(255-r)*t), g2=Math.round(g1+(255-g1)*t), b2=Math.round(b+(255-b)*t);
     return (r2<<16)|(g2<<8)|b2;
+  }
+  // B2B解除ポップ時: バッジから出る白色の湯気
+  _spawnBadgeSteam(){
+    if(!this._b2bBarCont){
+      this._b2bBarCont=new PIXI.Container();
+      this.root.addChild(this._b2bBarCont);
+      this._b2bBars=[];
+    }
+    if(!this._b2bBlobPool)this._b2bBlobPool=[];
+    let sp=poolPopValid(this._b2bBlobPool);
+    if(!sp){ sp=new PIXI.Sprite(this._qpSteamTex||qpSteamTextureMake()); sp.anchor.set(0.5); sp.blendMode=PIXI.BLEND_MODES.ADD; }
+    sp.visible=true;sp.tint=0xffffff;
+    const bsc=this.b2bBadgeCont?(this.b2bBadgeCont.scale.x||1):1;
+    const bscY=this.b2bBadgeCont?(this.b2bBadgeCont.scale.y||1):1;
+    const cx=this.b2bBadgeCont?this.b2bBadgeCont.x+28*bsc:this.mainBX;
+    const cy=this.b2bBadgeCont?this.b2bBadgeCont.y+28*bscY:this.mainBY;
+    sp.x=cx+(Math.random()*2-1)*14;
+    sp.y=cy+(Math.random()*2-1)*14;
+    sp.scale.set((10+Math.random()*16)/32);
+    this._b2bBarCont.addChild(sp);
+    const a=Math.random()*Math.PI*2;
+    const spd=0.03+Math.random()*0.08;
+    if(!this._b2bBlobParticles)this._b2bBlobParticles=[];
+    this._b2bBlobParticles.push({sp,life:1,decay:1/700,ph:Math.random()*Math.PI*2,
+      vx:Math.cos(a)*spd,vy:Math.sin(a)*spd-0.06,a:0.5+Math.random()*0.3});
   }
   _updateB2bBars(dt){
     if(!this._b2bBars||!this._b2bBars.length)return;
     for(let i=this._b2bBars.length-1;i>=0;i--){
       const b=this._b2bBars[i];
       b.life-=b.decay*dt;
-      if(b.life<=0){
+      if(b.life<=0||b.g.destroyed){
         b.g.visible=false;
-        if(!this._b2bBarPool)this._b2bBarPool=[];
-        this._b2bBarPool.push(b.g);
+        if(!b.g.destroyed){if(!this._b2bBarPool)this._b2bBarPool=[];this._b2bBarPool.push(b.g);}
         this._b2bBars.splice(i,1); continue;
       }
       b.ph+=dt*0.02;
@@ -11831,15 +12900,18 @@ class GameRenderer{
   _triggerLightning(b2bCount){
     if(settings.quality==='low'||settings.quality==='minimum')return;
     if(b2bCount<5)return; // B2B5以上から発動
+    const _fxB=fxVal('b2bBurst');
+    if(_fxB<=0)return;
+    // B2Bカウント更新時: 棒＋粒クラスタを盤面の枠から放出（枠に沿って流れる）
     const color=this._b2bBarColor(b2bCount);
-    const num=b2bCount>=21?106:b2bCount>=7?80:54; // 3分の2
+    const num=Math.floor((b2bCount>=21?106:b2bCount>=7?80:54)*2/3*Math.min(1,_fxB)); // 棒は現在の3分の2
     for(let i=0;i<num;i++)this._spawnB2bBar(color);
-    // 棒に加えて粒子を集めたテクスチャ（湯気参考）も放出
-    const nb=b2bCount>=21?40:b2bCount>=7?30:20;
-    for(let i=0;i<nb;i++)this._spawnB2bBlob(color,false);
+    // 棒に加えて粒子を集めたテクスチャ（湯気参考）も放出（1.5倍に増量）
+    const nb=Math.floor((b2bCount>=21?40:b2bCount>=7?30:20)*1.5*Math.min(1,_fxB));
+    for(let i=0;i<nb;i++)this._spawnB2bBlob(color);
   }
-  // B2B演出用の粒クラスタ（湯気テクスチャを色付けしたもの）
-  _spawnB2bBlob(color,white){
+  // B2B演出用の粒クラスタ（湯気テクスチャを色付けしたもの）。origin指定時はその位置から、rect指定時はその盤面の枠から放出
+  _spawnB2bBlob(color,white,origin,rect){
     if(!this._b2bBarCont){
       this._b2bBarCont=new PIXI.Container();
       this.root.addChild(this._b2bBarCont);
@@ -11848,22 +12920,43 @@ class GameRenderer{
     const sc=this._uiScale||1;
     const bw=BOARD_W*sc,bh=BOARD_H*sc;
     const bx=this.mainBX,by=this.mainBY;
-    const side=Math.floor(Math.random()*2);
     let sx,sy;
-    if(side===0){sx=bx;sy=by+Math.random()*bh;}
-    else{sx=bx+bw;sy=by+Math.random()*bh;}
+    if(origin){
+      // バッジ等の「周囲」のランダム位置に出現
+      const ang0=Math.random()*Math.PI*2;
+      const rad=(20+Math.random()*24)*sc;
+      sx=origin.x+Math.cos(ang0)*rad;
+      sy=origin.y+Math.sin(ang0)*rad;
+    }else if(rect){
+      const side=Math.floor(Math.random()*2);
+      if(side===0){sx=rect.x;sy=rect.y+Math.random()*rect.height;}
+      else{sx=rect.x+rect.width;sy=rect.y+Math.random()*rect.height;}
+    }else{
+      const side=Math.floor(Math.random()*2);
+      if(side===0){sx=bx;sy=by+Math.random()*bh;}
+      else{sx=bx+bw;sy=by+Math.random()*bh;}
+    }
     let sp;
     if(!this._b2bBlobPool)this._b2bBlobPool=[];
-    sp=this._b2bBlobPool.pop();
+    sp=poolPopValid(this._b2bBlobPool);
     if(!sp){ sp=new PIXI.Sprite(this._qpSteamTex||qpSteamTextureMake()); sp.anchor.set(0.5); sp.blendMode=PIXI.BLEND_MODES.ADD; }
     sp.visible=true;
     sp.tint=white?0xffffff:color;
     sp.x=sx;sp.y=sy;
     sp.scale.set((14+Math.random()*22)/32);
     this._b2bBarCont.addChild(sp);
+    // バッジの裏に隠れないよう最前面化
+    if(this.b2bBadgeCont&&this.b2bBadgeCont.parent===this.root&&this._b2bBarCont.parent===this.root){
+      this.root.addChild(this._b2bBarCont);
+    }
     const cs=Math.max(0,qpStarSpeed||0);
     let vx0,vy0;
-    if(white){
+    if(origin){
+      // origin指定: わずかにランダム漂ってその場でフェードアウト
+      const drift=0.01+Math.random()*0.025;
+      vx0=(Math.random()*2-1)*drift;
+      vy0=(Math.random()*2-1)*drift-0.005;
+    }else if(white){
       const dx=sx-(bx+bw/2), dy=sy-(by+bh/2);
       const dd=Math.sqrt(dx*dx+dy*dy)||1;
       const burst=0.16+Math.random()*0.2;
@@ -11881,10 +12974,9 @@ class GameRenderer{
     for(let i=this._b2bBlobParticles.length-1;i>=0;i--){
       const b=this._b2bBlobParticles[i];
       b.life-=b.decay*dt;
-      if(b.life<=0){
+      if(b.life<=0||b.sp.destroyed){
         b.sp.visible=false;
-        if(!this._b2bBlobPool)this._b2bBlobPool=[];
-        this._b2bBlobPool.push(b.sp);
+        if(!b.sp.destroyed){if(!this._b2bBlobPool)this._b2bBlobPool=[];this._b2bBlobPool.push(b.sp);}
         this._b2bBlobParticles.splice(i,1); continue;
       }
       b.ph+=dt*0.01;
@@ -11978,9 +13070,9 @@ class GameRenderer{
     }
     // ガベージフラッシュ: 枠を赤く再描画
     if(this.boardBorder){
-      this.boardBorder.clear();
-      this.boardBorder.lineStyle(3,0xff3333,1.0);
-      this.boardBorder.drawRect(-2,0,BOARD_W+4,BOARD_H+4);
+      this.boardBorder.tint=0xff3333;
+      this.boardBorder.alpha=1.0;
+
     }
     this._garbageFlashing=true;
     this._borderNormal=false;
@@ -12000,29 +13092,49 @@ class GameRenderer{
   showOpponentAttackNumber(pid, attack, startX, startY, totalAtk){
     const d=this.opBoardData[pid];
     if((!d||d.dead)&&(startX==null||startY==null))return;
-    const sc=this._uiScale||1;
     const displayVal = totalAtk > 1 ? totalAtk : attack;
-    const absVal = Math.abs(displayVal);
-    const sz=Math.min(20+absVal*3,52);
-    const isNegative = displayVal < 0;
-    const st=new PIXI.TextStyle({
-      fontFamily:"'Arial Black','Impact',sans-serif",fontSize:sz,
-      fill:isNegative?0x00ffff:0xffffff,stroke:0x000000,strokeThickness:3,fontWeight:'900',
-      dropShadow:true,dropShadowColor:0x000000,dropShadowBlur:8
-    });
-    const txt=new PIXI.Text(isNegative?`-${absVal}`:`+${absVal}`,st);
-    txt.anchor.set(0.5,0.5);
-
-    const defaultX = d ? d.origX + d.boardW/2 : (startX||0);
-    const defaultY = d ? d.origY - 10 : (startY||0);
+    if(displayVal>=0)return; // 相殺表示専用（旧+X数字は廃止）
+    // デフォルト位置も実際の描画矩形基準で算出
+    const _def=(d&&this._opBoardBounds)?this._opBoardBounds(d):null;
+    const defaultX = _def?_def.x+_def.width/2:(d?d.origX+d.boardW/2:(startX||0));
+    const defaultY = _def?_def.y-12:(d?d.origY-10:(startY||0));
     const sx = startX !== undefined ? startX : defaultX;
     const sy = startY !== undefined ? startY : defaultY;
+    this._spawnCancelTrapezoid(displayVal,sx,sy);
+  }
 
+  // 自分の相殺数字: バッジ（黒白数字）と同じくミノを置いた位置から出る
+  showOwnCancelNumber(cancelled,lockX,lockY){
+    if(!this.effectsLayer)return;
+    const gs=this.gs;
+    const sc=this._uiScale||1;
+    const _lx=(lockX!=null)?lockX:(gs&&gs._lockX!=null?gs._lockX:4);
+    const _ly=(lockY!=null)?lockY:(gs&&gs._lockY!=null?gs._lockY:HIDDEN+5);
+    const bx=this.mainBX,by=this.mainBY;
+    const px=bx+(_lx+3)*CELL*sc;
+    const py=by+(_ly-HIDDEN+4.5)*CELL*sc;
+    this._spawnCancelTrapezoid(-Math.abs(cancelled||0),px,py);
+  }
+
+  // 青い台形相殺数字（明るい青）を共通でスポーン
+  _spawnCancelTrapezoid(val,startX,startY){
+    const absVal=Math.abs(val);
+    const sz=Math.min(20+absVal*3,52);
+const cSt=new PIXI.TextStyle({
+fontFamily:"'Bebas Neue',sans-serif",fontSize:sz*1.6,
+fill:0x33bbff,stroke:0x000000,strokeThickness:3,letterSpacing:4,
+lineJoin:'round',fontWeight:'900'
+});
+    const txt=new PIXI.Text(`${absVal}`,cSt);
+    txt.anchor.set(0.5,0.5);
+    txt.skew.set(0,0.15);
+    txt.yStretch=1.15;
+    txt.scale.set(0.2,0.2*1.15);
+    const sx = startX, sy = startY;
     txt.x = sx;
     txt.y = sy;
     txt.alpha = 0;
     txt.scale.set(0.2);
-
     this.effectsLayer.addChild(txt);
     if(!this._customLabels)this._customLabels=[];
 
@@ -12032,7 +13144,7 @@ class GameRenderer{
       {x:0,y:1}, {x:-0.7,y:0.7}, {x:-1,y:0}, {x:-0.7,y:-0.7}
     ];
     const dir = dirs[Math.floor(Math.random()*dirs.length)];
-    const distance = 60 + Math.random() * 40;
+    const distance = 90 + Math.random() * 60; // 1.5倍
     const targetX = sx + dir.x * distance;
     const targetY = sy + dir.y * distance;
 
@@ -12048,10 +13160,10 @@ class GameRenderer{
         const curY = anim.startY + (anim.targetY - anim.startY) * e;
         anim.txt.x = curX;
         anim.txt.y = curY;
-        anim.txt.scale.set(0.2 + 0.8 * e);
+        anim.txt.scale.set(0.2 + 0.8 * e,(0.2 + 0.8 * e)*(anim.txt.yStretch||1));
         anim.txt.alpha = e * ALPHA_MAX;
         if(anim.popT>=1){
-          anim.txt.scale.set(1);
+          anim.txt.scale.set(1,anim.txt.yStretch||1);
           anim.txt.alpha = ALPHA_MAX;
           anim.fadeDelay = performance.now() + 1000;
         }
@@ -12073,7 +13185,7 @@ class GameRenderer{
   onB2BBreak(b2bCount){
     // B2B解除時のライン送信は4以上溜まっている時のみ（矢印はB2Bカウンターから飛ばす）
     if(b2bCount>=4){
-      this.showAttackBadge(b2bCount,'b2b_break');
+      this.showAttackBadge(b2bCount,'b2b_break',this._lockX,this._lockY);
       this._spawnMyB2BBreakMarkers(b2bCount);
       if(settings.quality!=='low'&&settings.quality!=='minimum')this._spawnB2BBreakArrows(b2bCount);
     }
@@ -12084,7 +13196,6 @@ class GameRenderer{
     const count=Math.min(12+b2bCount*4,40);
     const colors=[0xffbe0b,0xff8c00,0xffffff,0xffdd44];
     for(let i=0;i<count;i++){
-      const g=new PIXI.Graphics();
       const side=Math.floor(Math.random()*4);
       let sx,sy,vx,vy;
       if(side===0){sx=bx+Math.random()*bw;sy=by;vx=(Math.random()-0.5)*2;vy=-(1+Math.random()*3);}
@@ -12093,71 +13204,89 @@ class GameRenderer{
       else{sx=bx+bw;sy=by+Math.random()*bh;vx=-Math.random()*2;vy=-(1+Math.random()*3);}
       const color=colors[Math.floor(Math.random()*colors.length)];
       const size=1.5+Math.random()*3;
-      g.beginFill(color,1);
-      if(Math.random()>0.5){
-        g.drawCircle(0,0,size);
-      } else {
-        g.drawRect(-size/2,-size/2,size,size);
-      }
-      g.endFill();
+      const g=this._fxSpriteAcquire(Math.random()>0.5?'circle':'square',this.effectsLayer,color);
+      g.width=size*2;g.height=size*2;
       g.x=sx;g.y=sy;
-      this.effectsLayer.addChild(g);
       const life=0.6+Math.random()*0.8;
-      this.particles.push({gfx:g,vx:vx+(Math.random()-0.5)*1.5,vy:vy-1,life:life,decay:0.025+Math.random()*0.025,rot:(Math.random()-0.5)*0.12});
+      this._addFxParticle({gfx:g,_fxSp:true,vx:vx+(Math.random()-0.5)*1.5,vy:vy-1,life:life,decay:0.025+Math.random()*0.025,rot:(Math.random()-0.5)*0.12});
     }
   }
 
   // ── 攻撃バッジ（枠上の数字表示） ──────────────────────────────
   // attack>=4, B2B break, REN 時に盤面近くに大きな数字
   // 背景無し、3D押し出しテキスト、次の手まで持続
-  showAttackBadge(value, type){
-    this._badgeValue=value;
-    this._badgeDisplayValue=0;
-    this._badgeCountUpSpeed=Math.max(0.02,value/120);
+showAttackBadge(value, type, lockX, lockY){
+  // 累積ウィンドウ: 攻撃バッジ(黒白の数字)は「実際に送信した攻撃(net)」のみを加算。
+  // 相殺で消えた分は攻撃値から既に減算済み。ren/b2b_breakは専用累積で攻撃累積を汚染しない
+  const _own=(type==='ren')?'_renBadge':(type==='b2b_break')?'_b2bBadge':'_atkNum';
+    // 1.5秒以内の累積ライン数
+    const now=performance.now();
+    if(!this[_own+'WindowStart']||now-this[_own+'WindowStart']>=1500){
+    this[_own+'WindowStart']=now;
+    this[_own+'Cumulative']=0;
+  }
+  this[_own+'WindowStart']=now;
+  this[_own+'Cumulative']=(this[_own+'Cumulative']||0)+value;
+  const cum=this[_own+'Cumulative'];
+
+    // 累積6ライン以上なら魚眼+白リング（onBigAttackRippleと同じ演出）
+  if(cum>=10&&_own==='_atkNum'&&renderer&&renderer.onBigAttackRipple){
+      renderer.onBigAttackRipple(value,lockX,lockY,this._lockType,this._lockRot);
+    }
+
+    this._badgeValue=cum;
     this._badgeType=type;
-    this._badgePosIdx=(this._badgePosIdx||0)+1;
-    this._badgeFlashCount=0;
     this._badgeActive=true;
     this._badgeFading=false;
-    // 位置は毎回更新（4隅巡回）
+    this._badgeFlashCount=0;
+    // 位置: 消したきっかけミノの位置から少し下
+    const gs=this.gs;
     const sc=this._uiScale||1;
+    const _lx=(lockX!=null)?lockX:(gs&&gs._lockX!=null?gs._lockX:4);
+    const _ly=(lockY!=null)?lockY:(gs&&gs._lockY!=null?gs._lockY:HIDDEN+5);
     const bx=this.mainBX,by=this.mainBY;
-    const bw=BOARD_W*sc,bh=BOARD_H*sc;
-    const pos=[
-      {x:bx+bw/2,y:by-8},
-      {x:bx+6,y:by+bh/2-8},
-      {x:bx+bw-6,y:by+bh/2-8},
-      {x:bx+bw/2,y:by+bh-8},
-    ];
-    const p=pos[this._badgePosIdx%4];
-    if(this._badgeCont){
-      this._badgeCont.x=p.x;this._badgeCont.y=p.y;
-      this._updateBadgeText(value);
-      return;
+    const px=bx+(_lx+3)*CELL*sc;
+    const py=by+(_ly-HIDDEN+4.5)*CELL*sc;
+    if(!this._badgeCont){
+      this._badgeCont=new PIXI.Container();
+      this.effectsLayer.addChild(this._badgeCont);
+      this._badgeLayers=[];
+      // 台形3Dスタイル（Bebas Neue・80px相当・黒塗り・白枠線・影）— 100px×80%
+const faceSt=new PIXI.TextStyle({
+fontFamily:"'Bebas Neue',sans-serif",
+fontSize:Math.round(80*sc),
+fill:0x000000,
+letterSpacing:4,
+lineJoin:'round',
+stroke:0xffffff,
+strokeThickness:3*sc
+});
+      const face=new PIXI.Text('',faceSt);
+      face.anchor.set(0.5,0.5);
+      // 台形パース: 下辺を引き伸ばす（skew.y+で上を狭める）
+      face.skew.set(0,0.15); // 縦skewで上窄まりの台形を近似
+      face.scale.y=1.15; // 縦引き伸ばし
+      this._badgeNumTxt=face;
+      this._badgeCont.addChild(face);
+      this._badgeLayers=[face];
     }
-    const cont=new PIXI.Container();
-    this.effectsLayer.addChild(cont);
-    this._badgeCont=cont;
-    cont.x=p.x;cont.y=p.y;
-    // 前面テキストのみ（塗りつぶし+黒枠線、分身なし）
-    this._badgeLayers=[];
-    const fontSize=Math.min(36+Math.floor(value*1.2),80);
-    const fontFamily="'Arial Black','Impact',sans-serif";
-    const faceSt=new PIXI.TextStyle({
-      fontFamily,fontSize,fill:0xdddddd,stroke:0x000000,strokeThickness:2.5,fontWeight:'900',letterSpacing:0
-    });
-    const face=new PIXI.Text(`+${value}`,faceSt);
-    face.anchor.set(0.5,0.5);
-    cont.addChild(face);
-    this._badgeLayers.push(face);
-    this._badgeNumTxt=face;
-    cont.alpha=0;cont.scale.set(1.4);
-    this._badgePopT=0;
-    this._badgeFlashTimer=0;
+    const cont=this._badgeCont;
+    cont.x=px;cont.y=py;
+    this._badgeNumTxt.text=''+cum;
+    // 回転アニメーション: スポーンした瞬間に下±30°で大きくなりながら出てくる（回転済み）
+    const _rotDir=Math.random()<0.5?-1:1;
+    const _rotAngle=_rotDir*(Math.PI/6); // ±30°
+    this._badgeRotStart=_rotAngle;
+    this._badgeRotProgress=0;
+    this._badgeCont.rotation=_rotAngle;
+    this._badgeSizeScale=(this._badgeValue>=10)?1:Math.max(0.75,this._badgeValue/10);this._badgeCont.scale.set(0.3);
+    this._badgeCont.alpha=1;
+    // 出現から1.5秒後にフェードアウト開始
+    this._badgeLifeStart=now;
   }
 
   _updateBadgeText(value){
-    const txt=`+${value}`;
+    const txt=''+value;
     for(const t of this._badgeLayers){
       if(t&&!t.destroyed)t.text=txt;
     }
@@ -12174,65 +13303,47 @@ class GameRenderer{
     const c=this._badgeCont;
     if(!c)return;
     if(!c.visible&&!this._badgeActive)return;
-    // ポップイン
-    if(!c.visible){
-      c.visible=true;
-      this._badgePopT=0;
-      c.alpha=0;c.scale.set(1.4);
+    const now=performance.now();
+    const elapsed=now-(this._badgeLifeStart||now);
+    // 出現アニメ: 大きくなりながら回転が0に戻る
+    if(this._badgeRotProgress!==undefined&&this._badgeRotProgress<1){
+      this._badgeRotProgress=Math.min(1,this._badgeRotProgress+dt/300);
+      const e=1-Math.pow(1-this._badgeRotProgress,3);
+      c.rotation=(this._badgeRotStart||0)*(1-e);
+      const scl=0.3+0.7*e;
+      c.scale.set(scl*(this._badgeSizeScale||1));
     }
-    if(this._badgePopT!==undefined&&this._badgePopT<1){
-      this._badgePopT=Math.min(1,(this._badgePopT||0)+dt/160);
-      const e=1-(1-this._badgePopT)*(1-this._badgePopT);
-      c.scale.set(1.4-0.4*e);c.alpha=e;
-      if(this._badgePopT>=1){c.scale.set(1);c.alpha=1;this._badgePopT=1;}
-    }
-    // Counting animation: display value counts up
-    if(this._badgeActive&&this._badgePopT>=1&&this._badgeDisplayValue<this._badgeValue){
-      this._badgeDisplayValue=Math.min(this._badgeValue,this._badgeDisplayValue+Math.ceil(this._badgeCountUpSpeed*dt));
-      const txt=this._badgeNumTxt;
-      if(txt&&!txt.destroyed){
-        txt.text=`+${Math.round(this._badgeDisplayValue)}`;
-        // Size grows with counting
-        const sc=1+0.15*(this._badgeDisplayValue/this._badgeValue);
-        c.scale.set(sc);
-      }
-      if(this._badgeDisplayValue>=this._badgeValue){
-        this._badgeDisplayValue=this._badgeValue;
-        if(txt&&!txt.destroyed)txt.text=`+${this._badgeValue}`;
-        c.scale.set(1);
+    // 0.1秒おきに3回色反転点滅（黒↔白、0.6秒間）以降は黒で固定
+    if(this._badgeNumTxt){
+      const blinkIdx=Math.floor(elapsed/100);
+      const st=this._badgeNumTxt.style;
+      if(this._badgeValue>=10&&blinkIdx<6){
+        const phase=blinkIdx%2;
+        const wantFill=phase===0?0x000000:0xffffff;
+        if(st.fill!==wantFill){st.fill=wantFill;this._badgeNumTxt.style=st;}
+      } else if(st.fill!==0x000000){
+        st.fill=0x000000;this._badgeNumTxt.style=st;
       }
     }
-    // 初回フラッシュ: 一瞬で白点滅（フレームベース）
-    if(this._badgeFlashCount<2){
-      this._badgeFlashCount++;
-      if(this._badgeLayers&&this._badgeLayers.length>=1){
-        const t=this._badgeLayers[0];
-        if(!t||t.destroyed){}else if(this._badgeFlashCount===1){
-          t.style.fill=0xffffff;
-        } else {
-          t.style.fill=0xdddddd;
-          t.style.stroke=0x000000;
-        }
+    // 1.5秒経ったらフェードアウト（回転しながら縮小）
+    const fadeAt=(this._badgeValue>=10)?1500:1000;
+    if(elapsed>=fadeAt){
+      if(!this._badgeFading){
+        this._badgeFading=true;
+        this._badgeFadeT=0;
       }
-    }
-    // REN: ゆっくりフェードではなく一瞬でチカチカ
-    if(this._badgeType==='ren'&&this._badgeNumTxt&&this._badgeFlashCount>=2){
-      this._badgeNumTxt.alpha=Math.floor(performance.now()/400)%2?0.3:1;
-    }
-    // フェードアウト（次のロックで更新なし→消える）
-    if(!this._badgeActive&&!this._badgeFading&&this._badgeFlashCount>=2){
-      this._badgeFading=true;
-      this._badgeFadeT=0;
     }
     if(this._badgeFading){
       this._badgeFadeT=(this._badgeFadeT||0)+dt;
-      const a=Math.max(0,1-this._badgeFadeT/500);
+      const a=Math.max(0,1-this._badgeFadeT/400);
       c.alpha=a;
       if(a<=0){
         try{c.destroy({children:true});}catch(e){}
         this._badgeCont=null;
         this._badgeLayers=null;
         this._badgeNumTxt=null;
+        this._badgeActive=false;
+        this._badgeFading=false;
       }
     }
   }
@@ -12519,14 +13630,27 @@ class GameRenderer{
     }
   }
 
-  triggerOpponentLineClear(pid,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount){
+  triggerOpponentLineClear(pid,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount,clearRows){
     const d=this.opBoardData[pid];if(!d||d.dead)return;
     if(settings.quality==='minimum')return;
+    // Quick Play: 画面外(非表示)の相手盤面には演出を生成しない（負荷のみ・見た目への影響なし）
+    if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&!d.cont.visible)return;
+    // QPの背景bot（小型盤面のbot）: パーティクル等の演出は一切出さない
+    if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&d.isBot&&!d.isFeatured)return;
 
-    // 6ライン以上の攻撃を送った「瞬間」→ 相手自身の盤面でレンズ波紋
-    if((attack||0)>=6){
-      const cellLocal=d.boardW/getGameCols();
-      _opRippleLaunch(d,d.cont,d.boardW,d.boardH,cellLocal,lockX,lockY);
+    // 6ライン以上の攻撃 → 相手自身の盤面でレンズ波紋。
+    // 自盤面の onBigAttackRipple と同じ「2秒以内の累積攻撃>=6」窓方式（単発attack>=6は稀で発火しづらかった）
+    if((attack||0)>0){
+      const nowMs=performance.now();
+      if(!d._opRippleWindowStart)d._opRippleWindowStart=nowMs;
+      if(nowMs-d._opRippleWindowStart>=2000)d._opRippleWindowCount=0;
+      d._opRippleWindowStart=nowMs;
+      d._opRippleWindowCount=(d._opRippleWindowCount||0)+(attack||0);
+      if(d._opRippleWindowCount>=10){
+        d._opRippleWindowCount=0;
+        const cellLocal=d.boardW/getGameCols();
+        _opRippleLaunch(d,d.cont,d.boardW,d.boardH,cellLocal,lockX,lockY);
+      }
     }
 
     // フラッシュはテトリス(4ライン)のときのみ
@@ -12551,12 +13675,19 @@ class GameRenderer{
     const renColors=[0x00f5ff,0x06d6a0,0xffbe0b,0xff8c00,0xff3366,0xff00ff,0xcc44ff,0xffffff,0x00f5ff];
     d.renColor=renColors[Math.min(Math.max(0,ren-2),renColors.length-1)];
     if(d.renTxt){
-      d.renTxt.text=d.ren>=1?`REN ${d.ren}`:'';
-      d.renTxt.style=new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:Math.round(12),fill:d.renColor});
+      const _rt=d.ren>=1?`REN ${d.ren}`:'';
+      // ren・色が変わったときだけ text/style を更新（毎フレームの new TextStyle を廃止）
+      if(d._sigRenTxt!==_rt||d._sigRenCol!==d.renColor){
+        d._sigRenTxt=_rt;d._sigRenCol=d.renColor;
+        d.renTxt.text=_rt;
+        if(!d._renTxtStyle)d._renTxtStyle=new PIXI.TextStyle({fontFamily:'Share Tech Mono',fontSize:Math.round(12),fill:d.renColor});
+        else{d._renTxtStyle.fill=d.renColor;}
+        d.renTxt.style=d._renTxtStyle;
+      }
     }
 
-    // スピン文字（自分のonLineClearと同じ表記）を相手盤面上に表示
-    if(this.floatLabels){
+    // スピン文字（相手盤面上の表示）は廃止
+    if(false&&this.floatLabels){
       let ol='';
       if(spinType){
         if(spinType==='TSPIN')ol={0:'T-SPIN',1:'T-SPIN SINGLE',2:'T-SPIN DOUBLE',3:'T-SPIN TRIPLE'}[count]||'T-SPIN';
@@ -12597,19 +13728,38 @@ class GameRenderer{
     else if(isB2B) d.b2bCount=(d.b2bCount||0)+1;
     // ボットB2B解除: 4本の矢印をボット側から自分の盤面へ
     const _b2bNow=performance.now();
-    if(prevB2b>=4&&(d.b2bCount||0)===0&&settings.quality!=='low'&&settings.quality!=='minimum'&&(_b2bNow-(d._b2bBreakArrowsAt||0))>1500){
+    if(prevB2b>=4&&(d.b2bCount||0)===0&&settings.quality!=='low'&&settings.quality!=='minimum'&&(_b2bNow-(d._b2bBreakArrowsAt||0))>900){
       this._spawnBotB2BBreakArrows(d,prevB2b);
       d._b2bBreakArrowsAt=_b2bNow;
     }
     if(isB2B&&settings.quality!=='low'){
-      d.lightTimer=Math.min(80,40+d.b2bCount*8);
+      // 旧: 青い稲妻（lightTimer）は廃止。B2B演出はバッジ側の棒エフェクトに統一
       // カウント更新パンチ＆グリッチ（自画面バッジと同じ）
       d._b2bPunching=true;d._b2bPunchTime=0;d._b2bGlitchTime=180;
+      // 相手盤面の枠からも棒＋粒クラスタを放出（自盤面の_triggerLightningと同じ演出）
+      const _opCnt=d.b2bCount||1;
+      const _fxOPB2=fxVal('opB2b');
+      if(_opCnt>=5&&_fxOPB2>0&&settings.particles!=='off'){
+        const bb=this._opBoardBounds(d);
+        const rect={x:bb.x,y:bb.y,width:bb.width,height:bb.height};
+        const col2=this._b2bBarColor(_opCnt);
+        const num2=Math.floor((_opCnt>=21?106:_opCnt>=7?80:54)*2/3*Math.min(1,_fxOPB2));
+        for(let i=0;i<num2;i++)this._spawnB2bBar(col2,false,null,rect);
+        const nb2=Math.floor((_opCnt>=21?40:_opCnt>=7?30:20)*1.5*Math.min(1,_fxOPB2));
+        for(let i=0;i<nb2;i++)this._spawnB2bBlob(col2,false,null,rect);
+      }
     }
     if(prevB2b>=1&&(d.b2bCount||0)===0&&d.b2bBadge&&!d._b2bBreakPop){
-      // B2B切れ: バッジを少し大きく→小さく→消える
+      // B2B切れ: バッジを少し大きく→小さく→消える＋盤面枠から白い棒を放出
       d.b2bBadge.visible=true;
       d._b2bBreakPop={t:0};
+      const _fxOPB3=fxVal('opB2b');
+      if(prevB2b>=5&&_fxOPB3>0&&settings.particles!=='off'&&settings.quality!=='minimum'){
+        const bb=this._opBoardBounds(d);
+        const rect={x:bb.x,y:bb.y,width:bb.width,height:bb.height};
+        for(let i=0;i<Math.round(80*Math.min(1,_fxOPB3));i++)this._spawnB2bBar(0xffffff,true,null,rect);
+        for(let i=0;i<Math.round(20*Math.min(1,_fxOPB3));i++)this._spawnB2bBlob(0xffffff,true,null,rect);
+      }
     }
 
     // テトリス/スピン: 傾き（自分と同じ値に）
@@ -12629,37 +13779,88 @@ class GameRenderer{
     }
 
     // パーティクル: 相手ボードの中心から噴出
-    if(settings.particles!=='off'&&settings.quality!=='low'){
+    const _fxOD=fxVal('opDebris');
+    const _fxOT=fxVal('opTriangles');
+    if(settings.particles!=='off'&&settings.quality!=='low'&&d.cont&&(_fxOD>0||_fxOT>0||fxVal('opClear')>0)){
       const oBW=d.boardW,oBH=d.boardH;
-      const pcx=d.origX+oBW/2;
-      const pcy=d.origY+oBH*0.4;
+      // パーティクルは盤面コンテナ「内」のローカル座標で生成する。
+      // これにより沈み込み・シェイク・傾き・遠近スケールに自動追従し、
+      // 生成後に盤面が動いても位置がずれない
+      const cont=d.cont;
+      const cellL=d.cell||CELL;
+      const showAbove=d.showAbove||0;
+      const pcx=oBW/2;
+      const pcy=oBH*0.4;
       const color=allClear?0xffff44:isTTriple?0xff00ff:isTDouble?0xcc44ff:spinType?0xff44ff:0x00f5ff;
-      const n=settings.particles==='high'?Math.min(12+count*3,24):6;
+      const _fxOC=fxVal('opClear');
+      const n=_fxOC>0?(settings.particles==='high'?Math.min(12+count*3,24):6):0;
       for(let i=0;i<n;i++){
-        const g=new PIXI.Graphics();
         const sz=Math.random()*3+1;
-        g.beginFill(color,0.9);g.drawCircle(0,0,sz);g.endFill();
+        const g=this._fxSpriteAcquire('circle',cont,color);
+        g.width=sz*2;g.height=sz*2;g.alpha=0.9;
         g.x=pcx+(Math.random()-0.5)*oBW*0.6;
         g.y=pcy+(Math.random()-0.5)*oBH*0.3;
-        this.effectsLayer.addChild(g);
         const angle=Math.random()*Math.PI*2;
         const speed=2+Math.random()*4;
-        this.particles.push({gfx:g,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-3,life:0.9,decay:0.04+Math.random()*0.03});
+        this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed-3,life:0.9,decay:0.04+Math.random()*0.03});
       }
-      // REN2+: リングエフェクト
-      if(ren>=2&&settings.quality!=='low'&&settings.quality!=='minimum'){
+      // ── 自盤面と同じライン消去エフェクトを相手盤面にも（ミノサイズの白い四角＋直角三角形） ──
+      const cols2=getGameCols();
+      const fr=Math.min(1,fxRate());
+      // 消された行: イベントに含まれる clearRows を優先。無い場合（旧クライアント/経由路で欠落）
+      // はロック位置から推定する（ピースは lockY..lockY+3 に配置され、消えた行はその範囲）。
+      // それも無い場合のみランダム行。
+      const _cr=(Array.isArray(clearRows)&&clearRows.length)?clearRows:
+        ((lockX!=null&&lockY!=null&&count>0)?Array.from({length:count},(_,i)=>lockY+i):null);
+      const rowAt=(i)=>{
+        if(_cr){
+          const r0=(_cr[i%_cr.length]|0)-HIDDEN;
+          return Math.max(0,Math.min(ROWS-1,r0));
+        }
+        return Math.floor(Math.random()*ROWS);
+      };
+      // デブリ: 消したラインの行から白い四角が落下（ローカル座標）
+      // 自盤面のデブリと同じくm加速度（クライム速度）の流れの影響を受ける
+      const _qpNow=(typeof quickPlayMode!=='undefined'&&quickPlayMode);
+      const _cs=_qpNow?Math.max(0,qpStarSpeed||0):0;
+      const _flowV=_qpNow?(10+_cs*300)*0.5:0; // m加速度の影響は1/2
+      for(let ri=0;ri<count&&_fxOD>0;ri++){
+        const ry=rowAt(ri);
+        for(let cx2=0;cx2<cols2;cx2++){
+          if(Math.random()>fr*Math.min(1,_fxOD))continue;
+          const g2=this._fxSpriteAcquire('square',cont,0xffffff);
+          g2.width=cellL;g2.height=cellL;g2.alpha=0.16+Math.random()*0.12;
+          g2.x=(cx2+0.5)*cellL+(Math.random()*2-1)*cellL*0.15; // 少しばらける
+          g2.y=(ry+showAbove+0.5)*cellL+(Math.random()*2-1)*cellL*0.1;
+          g2.rotation=(Math.random()*2-1)*(5*Math.PI/180);
+          // ランダムな方向にほんの少しだけ進みながら0.4秒ほどでフェードアウト。
+          // 自盤面デブリと同じく重力なし・m加速度のflowのみ受ける（nogravでジェネリックループの重力を無効化）
+          const _da2=Math.random()*Math.PI*2;
+          const _ds2=0.02+Math.random()*0.05;
+          this._addFxParticle({gfx:g2,_fxSp:true,vx:Math.cos(_da2)*_ds2,vy:Math.sin(_da2)*_ds2,life:1,decay:1/(400+Math.random()*100),flow:_flowV,a:0.16+Math.random()*0.12,nograv:true});
+        }
+      }
+      // 直角三角形: 消した行の周囲（count×20）が飛び散る（ローカル座標）
+      const triN=_fxOT>0?Math.round(count*20*Math.min(1,_fxOT)):0;
+      for(let i=0;i<triN;i++){
+        const sz=3.5+Math.random()*4;
+        const g3=this._fxSpriteAcquire('tri',cont,this._lighten(_fxFilmColor(),0.65));
+        g3.width=sz;g3.height=sz;g3.alpha=0.85;
+        g3.x=Math.random()*oBW;
+        g3.y=(rowAt(i)+showAbove+Math.random())*cellL;
+        g3.rotation=Math.random()*Math.PI*2;
+        const ang=Math.random()*Math.PI*2;
+        const spd=2+Math.random()*4;
+        this._addFxParticle({gfx:g3,_fxSp:true,vx:Math.cos(ang)*spd,vy:Math.sin(ang)*spd-1.2,life:1,decay:0.012+Math.random()*0.01,rot:(Math.random()-0.5)*0.35,flow:_flowV});
+      }
+      // REN2+: リングエフェクト（旧rAFループを updateParticlesEtc の _ring 処理に統合）
+      if(ren>=2&&_fxOC>0&&settings.quality!=='low'&&settings.quality!=='minimum'){
         const rc=d.renColor;
         const ring=new PIXI.Graphics();
         ring.lineStyle(1.5+ren*0.2,rc,0.85);ring.drawCircle(0,0,5);
         ring.x=pcx;ring.y=pcy;
-        this.effectsLayer.addChild(ring);
-        let rr=5,ra=0.85;
-        const expandRing=()=>{
-          rr+=5+ren*0.5;ra-=0.07;
-          ring.clear();ring.lineStyle(1.5+ren*0.2,rc,Math.max(0,ra));ring.drawCircle(0,0,rr);
-          if(ra>0)requestAnimationFrame(expandRing);else try{ring.destroy();}catch(e){}
-        };
-        requestAnimationFrame(expandRing);
+        cont.addChild(ring);
+        this._addFxParticle({gfx:ring,vx:0,vy:0,life:1,decay:0,_ring:{rr:5,vr:(5+ren*0.5)/16.7,ra:0.85,va:0.07/16.7,lw:1.5+ren*0.2,col:rc}});
       }
     }
     if(allClear){
@@ -12689,12 +13890,18 @@ class GameRenderer{
   onOpponentBombExplode(pid,cells){
     const d=this.opBoardData[pid];if(!d||d.dead)return;
     if(settings.particles==='off'||settings.quality==='minimum')return;
-    const csx=d.cont.scale.x||1,csy=d.cont.scale.y||1;
-    const cellSize=d.cell,sa=d.showAbove||0;
+    if(fxVal('opBomb')<=0)return;
+    // QPの背景bot: 演出なし
+    if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&d.isBot&&!d.isFeatured)return;
+    const cols3=getGameCols();
+    const rowsV3=d.boardH/(d.cell||CELL);
     const colors=[0xFF8800,0xFFCC00,0xFF4400,0xFFAA00,0xFFFF00,0xFF6600];
     for(const cell of cells){
-      const sx=d.origX+(cell.col*cellSize)*csx+cellSize*csx/2;
-      const sy=d.origY+((cell.row+sa)*cellSize)*csy+cellSize*csy/2;
+      // 実際の描画矩形へセル位置の割合でマッピング（セル中心）
+      const bb=this._opBoardBounds(d);
+      const _cw=bb.width/cols3,_ch=bb.height/rowsV3;
+      const sx=bb.x+((cell.col+0.5)/cols3)*bb.width;
+      const sy=bb.y+((cell.row+(d.showAbove||0)+0.5)/rowsV3)*bb.height;
       const n=settings.particles==='high'?8:4;
       for(let i=0;i<n;i++){
         const g=new PIXI.Graphics();
@@ -12703,8 +13910,8 @@ class GameRenderer{
         g.beginFill(color,0.9);
         g.drawCircle(0,0,sz);
         g.endFill();
-        g.x=sx+(Math.random()-0.5)*cellSize*csx;
-        g.y=sy+(Math.random()-0.5)*cellSize*csy;
+        g.x=sx+(Math.random()-0.5)*_cw;
+        g.y=sy+(Math.random()-0.5)*_ch;
         this.effectsLayer.addChild(g);
         const angle=Math.random()*Math.PI*2;
         const speed=Math.random()*6+2;
@@ -12716,8 +13923,8 @@ class GameRenderer{
         g.beginFill(0xFFFFFF,1);
         g.drawCircle(0,0,sz);
         g.endFill();
-        g.x=sx+(Math.random()-0.5)*cellSize*csx*0.5;
-        g.y=sy+(Math.random()-0.5)*cellSize*csy*0.5;
+        g.x=sx+(Math.random()-0.5)*_cw*0.5;
+        g.y=sy+(Math.random()-0.5)*_ch*0.5;
         this.effectsLayer.addChild(g);
         const angle=Math.random()*Math.PI*2;
         const speed=Math.random()*8+3;
@@ -12742,9 +13949,13 @@ class GameRenderer{
       });
     }
     if(this.boardOffsetY>0){this.boardOffsetY*=Math.exp(-dt/4000);if(this.boardOffsetY<0.3&&this.boardOffsetY>0)this.boardOffsetY=0;}
-    // T-spin afterimage fade
+    // afterimage fade
     if(this._afterimageAlpha>0.01){
-      if(this._afterimageLife!==undefined&&this._afterimageLife>0){
+      if(this._afterimageData&&this._afterimageData.mode==='trail'){
+        // ハードドロップ軌跡: 表示開始から連続フェードアウト
+        this._afterimageAlpha*=Math.exp(-dt/260);
+        this.afterimageGfx.alpha=this._afterimageAlpha;
+      }else if(this._afterimageLife!==undefined&&this._afterimageLife>0){
         this._afterimageLife-=dt;
         // Hold at full alpha for 300ms, then fade
         if(this._afterimageLife>0){
@@ -12758,7 +13969,7 @@ class GameRenderer{
         this.afterimageGfx.alpha=Math.max(0,this._afterimageAlpha);
       }
       this._drawAfterimage();
-      if(this._afterimageAlpha<=0.01){this._afterimageAlpha=0;this.afterimageGfx.clear();this.afterimageGfx.alpha=0;}
+      if(this._afterimageAlpha<=0.01){this._afterimageAlpha=0;this.afterimageGfx.clear();this.afterimageGfx.alpha=0;try{this.afterimageGfx.filters=null;this.afterimageGfx.visible=false;}catch(e){}}
     }
     this.tiltAngle+=(this.tiltTarget-this.tiltAngle)*0.045;
     if(Math.abs(this.tiltAngle)<0.0005&&Math.abs(this.tiltTarget)<0.0005)this.tiltAngle=0;
@@ -12829,14 +14040,27 @@ class GameRenderer{
         }else{
           // 0→1→0 の山（約0.35で頂点）: 少し大きくなり→小さくなり→フェードアウト
           const e=t<0.35?t/0.35:1-(t-0.35)/0.65;
-          this.b2bBadgeCont.scale.set(1+e*0.35);
+          this.b2bBadgeCont.scale.set(0.8*(1+e*0.35));
           this.b2bBadgeCont.alpha=Math.max(0,1-t*t);
         }
       }else if(this.b2bBadgeDots){
         // 12個の点で構成する星（枠線）を回転
         this._b2bBadgeDotRot=(this._b2bBadgeDotRot||0)+dt*0.0018;
         this.b2bBadgeDots.rotation=this._b2bBadgeDotRot;
+        // B2Bバッジ: B2Bカラーの棒をバッジ周囲に継続放出（個別FXのレート倍率を適用）
+        const _fxBB=fxVal('b2bBadgeBars');
+        if(_fxBB>0){
+          this._badgeBarAcc=(this._badgeBarAcc||0)+dt*_fxBB;
+          if(this._badgeBarAcc>=200){this._badgeBarAcc-=200;this._spawnB2bBar(this._b2bBarColor(this._b2bCount||1),false,this._b2bBadgeOrigin());}
+        }
       }
+      // Warlock: 7セグのグローを脈動させて光らせる
+      if(this._b2b7segGlows&&this._b2b7segGlows.length){
+        const ga=0.45+0.15*Math.sin(performance.now()*0.008);
+        for(const gl of this._b2b7segGlows){try{gl.alpha=ga;}catch(e){}}
+      }
+      // Warlock: バッジ周りの角丸正方形パーティクル（0.1秒間隔・寿命0.5秒）
+      if(this._b2b7segCont&&this._b2b7segCont.visible)this._updateB2bSparks(dt);
       // パンチ: 数字がスケールアップ→戻る
       if(this._b2bPunching){
         this._b2bPunchTime=(this._b2bPunchTime||0)+dt;
@@ -12875,6 +14099,8 @@ class GameRenderer{
     this._updateB2bBars(dt);
     this._updateB2bBlobs(dt);
     this._updateClearDebris(dt);
+    this._updateBloom();
+    this._updateFisheyeRings(dt);
     this._updateLockStars(dt);
 
     // 塊チャンク（_lightningBolts にまとめて格納）
@@ -12895,14 +14121,16 @@ class GameRenderer{
   _updateSmoke(dt){
     if(!this.gs||settings.particles==='off'||settings.quality==='minimum')return;
 
-    // 積み上がりの最高行を計算（board配列上のインデックス）
-    let topRow=ROWS+HIDDEN; // 何も積まれていない = 最大値
-    for(let r=0;r<ROWS+HIDDEN;r++){
-      for(let c=0;c<getGameCols();c++){
-        if(this.gs.board[r][c]){topRow=r;break;}
+    // topRowキャッシュ: drawBoard時に更新された共有値を使用
+    if(this._cachedTopRow===undefined){
+      let _tr=ROWS+HIDDEN;
+      for(let r=0;r<ROWS+HIDDEN;r++){
+        const row=this.gs.board[r];
+        if(row&&row.some(c=>c)){_tr=r;break;}
       }
-      if(topRow<ROWS+HIDDEN)break;
+      this._cachedTopRow=_tr;
     }
+    const topRow=this._cachedTopRow;
 
     // 上から6行目（visible top = HIDDEN行目）まで積まれたら危機
     const dangerStart=HIDDEN+6;
@@ -12916,18 +14144,18 @@ class GameRenderer{
         const g2=Math.min(255,Math.floor(0xf5*(1-danger)));
         const b2=Math.min(255,Math.floor(0xff*(1-danger*0.8)));
         const borderCol=(r2<<16)|(g2<<8)|b2;
-        this.boardBorder.clear();
-        this.boardBorder.lineStyle(2+danger*2,borderCol,0.6+0.4*pulse);
-        this.boardBorder.drawRect(-2,0,BOARD_W+4,BOARD_H+4);
-        this.boardBorder.alpha=1;
+        this.boardBorder.tint=borderCol;
+        this.boardBorder.alpha=0.6+0.4*pulse;
+
+        
       } else {
         if(!this._borderNormal){
           this._borderNormal=true;
-          this.boardBorder.clear();
-          this.boardBorder.lineStyle(2,0x00f5ff,0.8);
-          this.boardBorder.drawRect(-2,0,BOARD_W+4,BOARD_H+4);
+          this.boardBorder.tint=0x00f5ff;
+          this.boardBorder.alpha=0.8;
+
         }
-        this.boardBorder.alpha=1;
+        
       }
     }
     if(danger>0)this._borderNormal=false;
@@ -13028,7 +14256,7 @@ class GameRenderer{
       // 拡大（膨張）
       p.gfx.scale.x*=p.expandX;p.gfx.scale.y*=p.expandY;
       p.gfx.rotation+=p.rot;
-      if(p.life<=0){try{p.gfx.destroy();}catch(e){}return false;}return true;
+      if(p.life<=0){if(p._smoke){if(!this._smokePool)this._smokePool=[];fxPoolRelease(this._smokePool,p.gfx);}else{try{p.gfx.destroy();}catch(e){}}return false;}return true;
     });
   }
 
@@ -13046,7 +14274,6 @@ class GameRenderer{
     const maxLife = 0.7+Math.random()*0.5;
 
     for(let L=0;L<numLayers;L++){
-      const g=new PIXI.Graphics();
       const baseR=(5+Math.random()*7)*(0.5+danger*0.6); // 小さく
 
       let col, alpha;
@@ -13062,30 +14289,20 @@ class GameRenderer{
         alpha=0.22+danger*0.1;
       }
 
-      // 2〜3個の楕円ブロブでもこもこ感
-      const numBlobs=2+Math.floor(Math.random()*2);
-      for(let b=0;b<numBlobs;b++){
-        g.beginFill(col, alpha*(0.5+Math.random()*0.5));
-        const ox=(Math.random()-0.5)*baseR*1.2;
-        const oy=(Math.random()-0.5)*baseR*0.8;
-        const rx=baseR*(0.4+Math.random()*0.7);
-        const ry=rx*(0.4+Math.random()*0.5);
-        g.drawEllipse(ox,oy,rx,ry);
-        g.endFill();
-      }
-      // 薄い芯
-      g.beginFill(0xffffff, alpha*0.15);
-      g.drawEllipse(0,0,baseR*0.3,baseR*0.2);
-      g.endFill();
-
+      // プール済みスプライト（焼き込みブロブテクスチャ+ tint）。旧Graphicsの多楕円描画を廃止
+      if(!this._smokePool)this._smokePool=[];
+      const variant='smoke'+Math.floor(Math.random()*3);
+      const g=fxPoolAcquire(this._smokePool,variant,layer,col);
+      const _texR=48*0.42;
+      const scl=baseR/_texR;
+      g.scale.set(scl,scl);
       g.x=sx+(Math.random()-0.5)*6;
       g.y=sy+(Math.random()-0.5)*6;
       g.alpha=0;
       g.rotation=Math.random()*Math.PI*2;
-      layer.addChild(g);
 
       list.push({
-        gfx:g,
+        gfx:g,_smoke:true,
         vx:Math.cos(blowAngle)*blowStrength+(Math.random()-0.5)*0.4,
         vy:Math.sin(blowAngle)*blowStrength-(0.3+Math.random()*0.5),
         noisePhase:Math.random()*Math.PI*2,
@@ -13103,24 +14320,46 @@ class GameRenderer{
   }
 
   spawnParticle(x,y,color,downward=false,burst=false){
-    const g=new PIXI.Graphics();
     const sz=burst?(Math.random()*3+1.5):(Math.random()*5+2);
-    g.beginFill(color,1);
-    if(burst)g.drawCircle(0,0,sz);else g.drawRect(-sz/2,-sz/2,sz,sz);
-    g.endFill();
+    const g=this._fxSpriteAcquire(burst?'circle':'square',this.effectsLayer,color);
+    g.width=sz*2;g.height=sz*2;
     g.x=x+(Math.random()-0.5)*CELL;g.y=y+(Math.random()-0.5)*CELL;
-    this.effectsLayer.addChild(g);
     const a=downward?(Math.PI*0.8+Math.random()*Math.PI*0.4):(Math.random()*Math.PI*2);
     const sp=burst?(Math.random()*10+3):(Math.random()*8+2);
-    this.particles.push({gfx:g,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-(downward?0:3),life:1,decay:0.022+Math.random()*0.028});
+    this._addFxParticle({gfx:g,_fxSp:true,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-(downward?0:3),life:1,decay:0.022+Math.random()*0.028});
   }
 
   updateParticlesEtc(dt){
+    // 同時数キャップ: 超過時は古い粒から解放（新規スポーンは _addFxParticle でもスキップされる）
+    if(this.particles.length>FX_PARTICLE_MAX){
+      const ex=this.particles.splice(0,this.particles.length-FX_PARTICLE_MAX);
+      for(const p of ex)this._releaseFxParticle(p);
+    }
     this.particles=this.particles.filter(p=>{
-      p.gfx.x+=p.vx;p.gfx.y+=p.vy;p.vy+=0.28;p.life-=p.decay;p.gfx.alpha=p.life;
-      if(p._trackRot)p.gfx.rotation=Math.atan2(p.vy,p.vx)+p._trackRot;
-      else if(p.rot)p.gfx.rotation+=p.rot;
-      if(p.life<=0){if(p._mask)try{p._mask.destroy();}catch(e){}try{p.gfx.destroy();}catch(e){}return false;}return true;
+      try{
+        // 破棄済みオブジェクト（盤面破棄等で巻き込まれた粒子）は静かに除去
+        if(!p.gfx||p.gfx.destroyed)return false;
+        // リング演出（旧requestAnimationFrameループをここに統合）。vx/vyを持たないため移動処理より先に処理する
+        if(p._ring){
+          const q=p._ring;
+          q.rr+=q.vr*dt;q.ra-=q.va*dt;
+          p.gfx.clear();p.gfx.lineStyle(q.lw,q.col,Math.max(0,q.ra));p.gfx.drawCircle(0,0,q.rr);
+          if(q.ra<=0){try{p.gfx.destroy();}catch(e){}return false;}
+          return true;
+        }
+        if(p.drag){p.vx*=p.drag;p.vy*=p.drag;}
+        p.gfx.x+=p.vx;p.gfx.y+=p.vy;if(!p.nograv)p.vy+=0.28;
+        // m加速度（クライム速度）による流れ（自盤面デブリと同じ影響量）
+        if(p.flow)p.gfx.y+=p.flow*(dt/1000);
+        p.life-=p.decay;p.gfx.alpha=Math.max(0,Math.min(1,p.life*(p.a!==undefined?p.a:1)));
+        if(p._trackRot)p.gfx.rotation=Math.atan2(p.vy,p.vx)+p._trackRot;
+        else if(p.rot)p.gfx.rotation+=p.rot;
+        if(p.life<=0){this._releaseFxParticle(p);return false;}return true;
+      }catch(e){
+        // 1粒子の異常でループ全体（=画面上の全パーティクルの更新）が止まらないようにする
+        try{this._releaseFxParticle(p);}catch(e2){}
+        return false;
+      }
     });
     this.floatLabels=this.floatLabels.filter(fl=>{fl.update(dt);return fl.alive;});
     // Custom labels (attack text with dynamic size)
@@ -13313,23 +14552,105 @@ class GameRenderer{
     });
   }
 
+  // 描画セクションの例外を1セクション5秒に1回だけコンソールへ出す
+  // （1セクションの例外でフレーム全体＝パーティクル更新が止まるのを防ぐ）
+  _logUpdErr(sec,e){
+    if(!this._updErrAt)this._updErrAt={};
+    const now=performance.now();
+    if(now-(this._updErrAt[sec]||0)<5000)return;
+    this._updErrAt[sec]=now;
+    console.error('[render:'+sec+']',e&&(e.stack||e.message||e));
+  }
   update(dt){
-    this.drawBoard();this.drawGhost();this.drawCurrent();
-    this.drawNextPieces();this.drawHold();
-    this.updateScoreUI();
-    this.updateBoardAnim(dt);
+    // フレームカウンターインクリメント（optOpponentHalf/optBloomHalf用）
+    this._frameCounter=(this._frameCounter+1)&1;
+    const isOddFrame=this._frameCounter===1;
+    const skipOpponent=settings.optOpponentHalf&&isOddFrame;
+    let oppDt=dt;
+    if(skipOpponent)this._oppHalfDt+=dt;
+    else{oppDt=this._oppHalfDt+dt;this._oppHalfDt=0;}
+    // 軽量化(optBoardDraw): 盤面が変化したときだけ再描画。耐久ブロック脈動は毎フレーム軽量更新
+    let _bh=this._boardHashLast;
+    try{
+      const gs=this.gs;
+      if(gs){
+        // 盤面内アニメ（dice/badhole/danger/laststand）は安定ハッシュでも再描画が必要
+        const _q=gs.garbageQueue||[];
+        let _totalLines=0;for(let i=0;i<_q.length;i++)_totalLines+=(_q[i].lines||0);
+        const _forceBoardAnim=(gs._diceEffectBlocks&&gs._diceEffectBlocks.length>0)
+          ||(typeof myHasMod==='function'&&myHasMod('badhole')&&typeof _badholeNextAtk2x!=='undefined'&&_badholeNextAtk2x)
+          ||_totalLines>=10
+          ||(typeof myHasMod==='function'&&myHasMod('laststand')&&((_q.some(g=>g.holeCol!=null))||(typeof qpWarnUntil!=='undefined'&&qpWarnUntil>performance.now())));
+        if(settings.optBoardDraw){
+          if(gs._boardDirty||_forceBoardAnim||this._lastBoardAnim){
+            _bh=this._boardHash();
+            this._boardHashLast=_bh;
+            this.drawBoard();
+            gs._boardDirty=false;
+          }
+          this._lastBoardAnim=_forceBoardAnim;
+        }else{
+          _bh=this._boardHash();
+          this._boardHashLast=_bh;
+          this.drawBoard();
+          gs._boardDirty=false;
+        }
+      }
+    }catch(e){this._logUpdErr('board',e);}
+    try{this._updateDurablePulse();}catch(e){this._logUpdErr('durable',e);}
+    // drawGhost/drawCurrent: 盤面ハッシュ+ピース状態+ロック点滅(0.05刻み)が変わった時のみ再描画
+    {
+      const gs=this.gs;
+      if(gs&&gs.current){
+        const c0=gs.current;
+        let lf=0;
+        if(gs.lockTimer&&gs.lockStartTime!=null){
+          const el=performance.now()-gs.lockStartTime;
+          const dd=gs._lockDelayActual||gs.lockDelay;
+          lf=Math.max(0,1-(el/dd));
+        }
+        const lfq=Math.round(lf*20)/20;
+        const curSig=c0.x+'|'+c0.y+'|'+c0.rotation+'|'+c0.type+'|'+(c0.customShape?'c':'')+'|'+lfq;
+        if(curSig!==this._curSig){this._curSig=curSig;this.drawCurrent(lf);}
+        const gy=gs.ghostY();
+        const gSig=curSig+'|'+gy+'|'+_bh;
+        if(gSig!==this._ghostSig){this._ghostSig=gSig;this.drawGhost();}
+      }else if(this._curSig!==null){
+        // ピースなし（ロック直後/ゲームオーバー等）: 残像を消す
+        this._curSig=null;this._ghostSig=null;
+        this.currentGfx&&this.currentGfx.clear();
+        this.ghostGfx&&this.ghostGfx.clear();
+      }
+    }
+    if(!settings.optNextHold){try{this.drawNextPieces();this.drawHold();}catch(e){this._logUpdErr('nexthold',e);}}
+    else{
+      // NEXT/HOLDのシグネチャが変わったときだけ再描画（取りこぼし防止）
+      try{
+      const nq=this.gs.nextQueue||[];
+      let sig='';
+      for(let i=0;i<nq.length;i++){const e=nq[i];sig+=e?((e.fakeType||e.type||e)+(e.customShape?'*':'')):'-';sig+=',';}
+      sig+='|H:'+(this.gs.holdPiece||'-')+(this.gs.holdUsed?'u':'')+(this.gs.holdCustomShape?'*':'');
+      if(sig!==this._nextHoldSig){this._nextHoldSig=sig;this.drawNextPieces();this.drawHold();}
+      }catch(e){this._logUpdErr('nexthold',e);}
+    }
+    try{this.updateScoreUI();}catch(e){this._logUpdErr('score',e);}
+    try{this.updateBoardAnim(dt);}catch(e){this._logUpdErr('boardanim',e);}
     this.opponentPlayers.forEach(p=>{
+    if(skipOpponent)return; // optOpponentHalf: 2フレームに1回のみ更新
+      try{
       const od=this.opBoardData[p.id];
       // ボットの操作中のミノ: 落下位置へ指数補間（なめらかに追従）
       if(od&&od.currentPiece&&od._pieceLerpTargetY!==undefined&&od._pieceLerpStep){
-        od._pieceLerpY=Math.min(od._pieceLerpTargetY,od._pieceLerpY+(od._pieceLerpTargetY-od._pieceLerpY)*(1-Math.exp(-dt/90)));
+        od._pieceLerpY=Math.min(od._pieceLerpTargetY,od._pieceLerpY+(od._pieceLerpTargetY-od._pieceLerpY)*(1-Math.exp(-oppDt/90)));
         if(od._pieceLerpY>=od._pieceLerpTargetY-0.01){od._pieceLerpY=od._pieceLerpTargetY;od._pieceLerpStep=0;}
         od.currentPiece.y=Math.round(od._pieceLerpY);
       }
       // duo: 相方companionは右のフルサイズ枠に固定するので遠近マッピングを行わない
       const _isDuoComp=!!(this._duoCompId&&p.id===this._duoCompId);
+      // QP背景bot表示OFFのときは、duo相方以外の再表示・描画を禁止する（残像防止）
+      const _qpBgBotsOff=(typeof quickPlayMode!=='undefined'&&quickPlayMode&&settings.qpBgBots===false&&!_isDuoComp);
       // クイックプレイ: 相手盤面の y を「自分のmを中心にした遠近マッピング」で同期（m差が大きいと画面外へ）
-      if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&!_isDuoComp){
+      if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&!_isDuoComp&&!_qpBgBotsOff){
         const sc=this._uiScale||1;
         const center=(this.mainBY||0)+BOARD_H*sc/2;
         // 相手ごとに横位置(t)で縦スケールを少し変え、同じmでも重ならず固まらないようにする
@@ -13346,20 +14667,20 @@ class GameRenderer{
         const targetY=center-(mm-meM)*perM+stagger-depth*this.H*0.06;
         // 滑らかに追従（フレームレート非依存の指数補間。カクつき防止）
         if(od._qpYCur===undefined||Math.abs(od._qpYCur-targetY)>this.H){od._qpYCur=targetY;}
-        else{od._qpYCur+=(targetY-od._qpYCur)*(1-Math.exp(-dt/120));}
+        else{od._qpYCur+=(targetY-od._qpYCur)*(1-Math.exp(-oppDt/120));}
         od.origY=od._qpYCur;
         // 遠近法: m差 + スピード由来の奥行きで小さく表示（遅いbotほど遠く）
         const dist=Math.abs(mm-meM);
         const fs=Math.max(0.25,Math.min(1.12,1.12*Math.pow(0.95,Math.min(16,dist))*(1-0.5*depth)));
         // サイズも滑らかに補間（m更新時のガクつきを吸収）
         if(od._qpScaleCur===undefined){od._qpScaleCur=fs;}
-        else{od._qpScaleCur+=(fs-od._qpScaleCur)*(1-Math.exp(-dt/180));}
+        else{od._qpScaleCur+=(fs-od._qpScaleCur)*(1-Math.exp(-oppDt/180));}
         od.cont.scale.set(od._qpScaleCur);
         od.cont.alpha=1-0.4*depth;
       }
       // 画面外に完全に出ている相手盤面は描画もしない（見た目は変わらない・負荷削減）
       let _qpOnScreen=true;
-      if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&!_isDuoComp){
+      if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&!_isDuoComp&&!_qpBgBotsOff){
         const _bwd=od.boardW||this._opBW||120,_bhd=od.boardH||140,_fsz=od.cont.scale.x||1;
         const _top=od.origY;
         const _marginY=this.H*0.25,_marginX=this.W*0.15;
@@ -13370,8 +14691,11 @@ class GameRenderer{
           od.cont.visible=true;
         }
       }
-      if(_qpOnScreen){
-        this.drawOpponentBoard(p.id);this._updateOpponentSmoke(p.id,dt);this.drawOpponentGarbageMeter(p.id);
+      if(_qpOnScreen&&!_qpBgBotsOff){
+        this.drawOpponentBoard(p.id);this.drawOpponentGarbageMeter(p.id);
+        // QPの背景bot: 危機煙などの演出は一切出さない
+        const _dd=this.opBoardData[p.id];
+        if(!(_dd&&typeof quickPlayMode!=='undefined'&&quickPlayMode&&_dd.isBot&&!_dd.isFeatured))this._updateOpponentSmoke(p.id,oppDt);
         // 遠近法で縮むときも中心を保つ（drawOpponentBoardのアンカー書き換えを打ち消し）
         if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&od&&od.cont&&od._qpBgX!==undefined){
           const bwd=od.boardW||this._opBW||120,bhd=od.boardH||140;
@@ -13381,17 +14705,19 @@ class GameRenderer{
           od.cont.y=od.origY+(bhd/2)*fsz+(od.shakeY||0)+(od.sinkOffset||0)+(od.bounceY||0);
         }
       }
+      }catch(e){this._logUpdErr('opponent:'+p.id,e);}
     });
-    this.drawGarbageMeter();
-    this._drawDangerWarning();
-    this.updateParticlesEtc(dt);
-    this._updateRippleFx(dt);
-    _opRippleUpdateAll(this.opBoardData,dt);
-    this._updateSendArrows(dt);
-    this._updateDuoLightnings(dt);
-    this._updateOpponentThreats(dt);
-    this._updateMyB2BBreakPops(dt);
+    try{this.drawGarbageMeter();}catch(e){this._logUpdErr('garbagemeter',e);}
+    try{this._drawDangerWarning();}catch(e){this._logUpdErr('danger',e);}
+    try{this.updateParticlesEtc(dt);}catch(e){this._logUpdErr('particles',e);}
+    try{this._updateRippleFx(dt);}catch(e){this._logUpdErr('ripple',e);}
+    try{_opRippleUpdateAll(this.opBoardData,dt);}catch(e){this._logUpdErr('opripple',e);}
+    try{this._updateSendArrows(dt);}catch(e){this._logUpdErr('arrows',e);}
+    try{this._updateDuoLightnings(dt);}catch(e){this._logUpdErr('duobeam',e);}
+    try{this._updateOpponentThreats(dt);}catch(e){this._logUpdErr('threats',e);}
+    try{this._updateMyB2BBreakPops(dt);}catch(e){this._logUpdErr('b2bpops',e);}
     // ── Elapsed time ──
+    try{
     if(this.elapsedText){
       const gs=this.gs||gameState||puyoGameState;
       if(gs&&gs.startTime){
@@ -13421,6 +14747,7 @@ class GameRenderer{
     }
     // QUICK PLAY: HUD（m上昇・XP・レベル・狙われ数）を1フレームごとに同期
     if(typeof quickPlayMode!=='undefined'&&quickPlayMode&&typeof qpMatchHudSync==='function')qpMatchHudSync();
+    }catch(e){this._logUpdErr('qpbg',e);}
   }
 
   // ロックミノの重心を boardContローカル座標系（盤面0~BOARD_W, 0~BOARD_H。ピースはCELL単位）で返す
@@ -13442,22 +14769,142 @@ class GameRenderer{
   // 6ライン以上送信時: 置いたミノの位置から魚眼レンズの波紋が全体に広がる
   onBigAttackRipple(attack,lockX,lockY,type,rot){
     if(!this.boardCont||settings.quality==='minimum')return;
-    // 既に波紋が広がっている最中は再発動しない（連なる多重波紋を防ぐ）
-    if(this._rippleActive)return;
+    // 何回でも発火可能（累積6ライン到達のたびにリセットして再発動）
     // ロック位置をスクリーン座標に変換 → filterArea（スクリーン座標）内のUVとして中心指定
     const c=this._boardCenterLocal(lockX,lockY,type,rot);
     const sp=this.boardCont.toGlobal(new PIXI.Point(c.x,c.y));
     this._launchRippleAtUV(this._uvForGlobalPoint(sp.x,sp.y));
+    this._spawnFisheyeRings(sp.x,sp.y);
+  }
+
+  // ── 白リング: 128分割ドーナツMesh+解析的フラグメントシェーダ（テクスチャ不要・帯のみ描画） ──
+  // ピクセル単位でガウシアンコア+smoothstepエッジを計算するため4Kでも角ばり・バンディングなし
+  _fisheyeRingShaderVert(){
+    return [
+      'attribute vec2 aVertexPosition;',
+      'attribute float aRadial;',
+      'varying float vRadial;',
+      'uniform mat3 translationMatrix;',
+      'uniform mat3 projectionMatrix;',
+      'void main(void){',
+        'vRadial = aRadial;',
+        'gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);',
+      '}'
+    ].join('\n');
+  }
+  _fisheyeRingShaderFrag(){
+    return [
+      'precision mediump float;',
+      'varying float vRadial;',
+      'uniform float uAlpha;',
+      'void main(void){',
+        'float d = (vRadial - 0.5) / 0.20;',
+        'float core = exp(-d * d);',
+        'float edge = smoothstep(0.0, 0.12, vRadial) * (1.0 - smoothstep(0.88, 1.0, vRadial));',
+        'float a = clamp(core * edge * uAlpha, 0.0, 1.0);',
+        'gl_FragColor = vec4(a, a, a, a);',
+      '}'
+    ].join('\n');
+  }
+  // ドーナツリングMesh（128分割・頂点258・三角ストリップ）: 毎フレームはrIn/rOutの頂点座標更新のみ
+  _makeFisheyeRingMesh(){
+    if(!this._fisheyeCos){
+      const seg=128;
+      this._fisheyeCos=new Float32Array(seg+1);
+      this._fisheyeSin=new Float32Array(seg+1);
+      for(let i=0;i<=seg;i++){const a=i/seg*Math.PI*2;this._fisheyeCos[i]=Math.cos(a);this._fisheyeSin[i]=Math.sin(a);}
+    }
+    const seg=128;
+    const verts=new Float32Array((seg+1)*4);
+    const radial=new Float32Array((seg+1)*2);
+    const idx=new Uint16Array(seg*6);
+    for(let i=0;i<=seg;i++){
+      radial[i*2]=0.0;   // 内周
+      radial[i*2+1]=1.0; // 外周
+    }
+    for(let i=0;i<seg;i++){
+      const o=i*6,v=i*2;
+      idx[o]=v;idx[o+1]=v+1;idx[o+2]=v+2;
+      idx[o+3]=v+1;idx[o+4]=v+3;idx[o+5]=v+2;
+    }
+    const geom=new PIXI.Geometry();
+    geom.addAttribute('aVertexPosition',verts,2);
+    geom.addAttribute('aRadial',radial,1);
+    geom.addIndex(idx);
+    const shader=PIXI.Shader.from(this._fisheyeRingShaderVert(),this._fisheyeRingShaderFrag(),{uAlpha:1});
+    const mesh=new PIXI.Mesh(geom,shader);
+    mesh.blendMode=PIXI.BLEND_MODES.ADD;
+    const cos=this._fisheyeCos,sin=this._fisheyeSin;
+    mesh._setRingRadii=(rIn,rOut)=>{
+      for(let i=0;i<=seg;i++){
+        const cs=cos[i],sn=sin[i],o=i*4;
+        verts[o]=cs*rIn;verts[o+1]=sn*rIn;
+        verts[o+2]=cs*rOut;verts[o+3]=sn*rOut;
+      }
+      geom.getBuffer('aVertexPosition').update();
+    };
+    return mesh;
+  }
+  _spawnFisheyeRings(gx,gy){
+    if(fxVal('fisheye')<=0)return;
+    if(!this._fisheyeRingCont){
+      this._fisheyeRingCont=new PIXI.Container();
+      this.effectsLayer.addChild(this._fisheyeRingCont);
+      this._fisheyeRings=[];
+      this._fisheyeRingPool=[];
+    }
+    // 同時リング数を2に制限（重複発火時の過負荷防止）
+    if(this._fisheyeRings.length>=2){
+      const old=this._fisheyeRings.shift();
+      if(old&&old.sp){old.sp.visible=false;this._fisheyeRingPool.push(old.sp);}
+    }
+    // ドーナツMeshで軽量かつ柔らかいリング（帯のみ描画→フィルレート約90%削減）
+    const sp=this._fisheyeRingPool.pop()||this._makeFisheyeRingMesh();
+    sp.position.set(gx,gy);
+    sp.visible=false;
+    sp.baseR=53.76; // 初期外周半径（旧96pxスプライトの見た目と一致: 48*1.12）
+    this._fisheyeRingCont.addChild(sp);
+    this._fisheyeRings.push({sp,start:performance.now(),dur:300}); // 1.5倍速
+    // 白い薄い柔らかい円パーティクル10個（広がって消える）
+    // 白い薄い柔らかい円パーティクル3個（広がって消える）
+    const now=performance.now();
+    for(let i=0;i<3;i++){
+      const ang=(i/3)*Math.PI*2+Math.random()*0.5;
+      const dist=20+Math.random()*50;
+      const px=gx+Math.cos(ang)*dist, py=gy+Math.sin(ang)*dist;
+      const sz=5+Math.random()*8; // サイズ1/3
+      const g=this._fxSpriteAcquire('glow',this._fisheyeRingCont,0xffffff,PIXI.BLEND_MODES.ADD);
+      g.width=sz*2;g.height=sz*2;g.alpha=0.3+Math.random()*0.2;
+      g.x=px;g.y=py;
+      const dur=200+Math.random()*100; // 生存時間半分
+      const pspd=2.88+Math.random()*3.84; // 飛距離さらに2倍
+      this.particles.push({gfx:g,_fxSp:true,vx:Math.cos(ang)*pspd,vy:Math.sin(ang)*pspd-0.01,life:1,decay:1/dur,nograv:true,drag:0.98});
+    }
+  }
+  _updateFisheyeRings(dt){
+    if(!this._fisheyeRings||!this._fisheyeRings.length)return;
+    const now=performance.now();
+    for(let i=this._fisheyeRings.length-1;i>=0;i--){
+      const r=this._fisheyeRings[i];
+      const t=(now-r.start)/r.dur;
+      if(t<0){r.sp.visible=false;continue;}
+      if(t>=1){r.sp.visible=false;this._fisheyeRingPool.push(r.sp);this._fisheyeRings.splice(i,1);continue;}
+      r.sp.visible=true;
+      const e=1-Math.pow(1-t,3);
+      const k=1+e*26; // 画面端まで拡大（旧スプライトと同一の拡大カーブ）
+      r.sp._setRingRadii(r.sp.baseR*0.225*k,r.sp.baseR*k);
+      r.sp.shader.uniforms.uAlpha=(1-t)*0.36; // ピーク視認性を高めた薄め表示
+    }
   }
 
   _ensureRippleFilter(){
     if(this._rippleFilter)return true;
     if(!this.boardCont)return false;
-    this._rippleFilter=this._buildRippleFilter();
+    this._rippleFilter=_buildRippleFilter(settings.quality,(this.app&&this.app.renderer)?(this.app.renderer.resolution||1):1);
     const sc=this._uiScale||1,pad=48;
     this._rippleFilterArea=new PIXI.Rectangle(this.mainBX-pad,this.mainBY-pad,BOARD_W*sc+pad*2,BOARD_H*sc+pad*2);
     this.boardCont.filterArea=this._rippleFilterArea;
-    this.boardCont.filters=[this._rippleFilter];
+    this.boardCont.filters=null; // アニメ開始時に有効化
     return true;
   }
 
@@ -13468,26 +14915,32 @@ class GameRenderer{
   }
 
   _launchRippleAtUV(uv){
-    if(!uv||!this._rippleFilter||settings.quality==='minimum')return;
-    if(this._rippleActive)return;
+    if(!uv||settings.quality==='low'||settings.quality==='minimum')return;
+if(!this._ensureRippleFilter())return;
+    // filterAreaを現在の盤面位置に合わせて更新（盤面移動時の暗転防止）
+    if(this.boardCont){
+      const sc=this._uiScale||1,pad=48;
+      this._rippleFilterArea=new PIXI.Rectangle(this.mainBX-pad,this.mainBY-pad,BOARD_W*sc+pad*2,BOARD_H*sc+pad*2);
+      this.boardCont.filterArea=this._rippleFilterArea;
+    }
+    // 何回でも発火可能: タイマーをリセットして新しい波紋を開始する
     this._rippleFilter.uniforms.uCenter=[uv[0],uv[1]];
     this._rippleFilter.uniforms.uTime=0;
     this._rippleFilter.uniforms.uAmp=0.05*((settings.rippleStrength??100)/100);
     this._rippleFilter.uniforms.uSpeed=39*((settings.rippleSpeed??100)/100);
+    this.boardCont.filters=[this._rippleFilter]; // アニメ中のみ有効化
     this._rippleActive=true;this._rippleT=0;
   }
 
-  _buildRippleFilter(){
-    return _buildRippleFilter(settings.quality);
-  }
-
   _updateRippleFx(dt){
-    if(!this._rippleActive||!this._rippleFilter)return;
-    this._rippleT+=dt;
-    this._rippleFilter.uniforms.uTime=this._rippleT/1000;
-    if(this._rippleT>=this._rippleDuration){
-      this._rippleActive=false;
-      // フィルタは常時適用のまま（uTime>=uDurationでfade=0に戻り歪みなし）→ パス開始/終了の黒フラッシュなし
+    if(!this._rippleFilter)return;
+    if(this._rippleActive){
+      this._rippleT+=dt;
+      this._rippleFilter.uniforms.uTime=this._rippleT/1000;
+      if(this._rippleT>=this._rippleDuration){
+        this._rippleActive=false;
+        if(this.boardCont&&this.boardCont.filters)this.boardCont.filters=null; // オフスクリーン描画停止
+      }
     }
   }
 
@@ -13496,18 +14949,28 @@ class GameRenderer{
     if(!this.boardCont||settings.particles==='off'||settings.quality==='minimum')return;
     const startP=this._boardCenterLocal(lockX,lockY,type,rot);
     const start=this.boardCont.toGlobal(new PIXI.Point(startP.x,startP.y));
+    const isQP=(typeof quickPlayMode!=='undefined'&&quickPlayMode);
     let targets=this.opponentPlayers.filter(p=>{
       const d=this.opBoardData[p.id];
       return d&&!d.dead&&d.cont.visible;
     });
-    if(targets.length===0)return;
-    const isQP=(typeof quickPlayMode!=='undefined'&&quickPlayMode);
-    // クイックプレイでは矢印は1本だけ（実際の攻撃対象を優先）
-    if(isQP&&targets.length>1){
+    if(isQP){
+      // QP: 実際の攻撃対象に1本だけ（盤面が非表示でも矢印を出す）
       const _meSt=(typeof qpPlayerMap!=='undefined'&&qpPlayerMap)?qpPlayerMap[socket.id]:null;
       const _tid=_meSt&&_meSt.targetId;
-      const _one=targets.find(p=>p.id===_tid)||targets[0];
+      let _one=_tid?targets.find(p=>p.id===_tid):null;
+      if(!_one)_one=targets[0]||null;
+      if(!_one){
+        const _alive=this.opponentPlayers.filter(p=>{
+          const d=this.opBoardData[p.id];
+          return d&&!d.dead;
+        });
+        _one=(_tid?_alive.find(p=>p.id===_tid):null)||_alive[0]||null;
+      }
+      if(!_one)return;
       targets=[_one];
+    } else if(targets.length===0){
+      return;
     }
     const _as=(settings.arrowSpeed||100)/100;
     const color=this._arrowColor();
@@ -13525,7 +14988,7 @@ class GameRenderer{
     for(const p of targets){
       const d=this.opBoardData[p.id];
       const amt=(perTarget!=null)?perTarget:attack;
-      const dur=(Math.min(950,500+amt*40)/2)*(1/_as);
+      const dur=300*(1/_as); // サイズ(攻撃量)に依存しない一定速度
       const size=Math.min(52,16+amt*4)*((settings.arrowSize||100)/100);
       // ゴミゲージではなく相手の盤面内のランダムな位置へ
       this._spawnArrow(start,this._boardRandomPoint(d.cont,d.boardW,d.boardH),size,color,dur);
@@ -13552,7 +15015,7 @@ class GameRenderer{
     }
     const end=this._boardRandomPoint(this.boardCont,BOARD_W,BOARD_H);
     const _as=(settings.arrowSpeed||100)/100;
-    const dur=(Math.min(950,500+lines*40)/2)*(1/_as);
+    const dur=300*(1/_as); // サイズ(攻撃量)に依存しない一定速度
     const size=Math.min(52,16+lines*4)*((settings.arrowSize||100)/100);
     // 矢印が自盤面に着弾するタイミングで揺れ（レンズ波紋は相手盤面側で発生させるため自盤面では発火しない）
     const amp=(lines>0&&settings.shake!=='off'&&settings.shakeIntensity>0)?Math.min(24,4+lines*4)*(settings.shakeIntensity/100):0;
@@ -13566,6 +15029,8 @@ class GameRenderer{
   // 盤面ローカル座標内のランダムな点をスクリーン座標で返す
   // ばらつきを少なくするため中央付近に集中させる（散らし: ±0.30、spread指定で拡大可能）
   _boardRandomPoint(cont,w,h,spread){
+    // 盤面本体(0,0)-(w,h)のワールド座標からランダム点を取る
+    // （contのgetBoundsはNEXT/HOLD/ラベルを含むため使わない）
     const tl=cont.toGlobal(new PIXI.Point(0,0));
     const br=cont.toGlobal(new PIXI.Point(w,h));
     const s=spread!==undefined?Math.max(0,Math.min(0.5,spread)):0.30;
@@ -13579,6 +15044,7 @@ class GameRenderer{
 
   _spawnArrow(p0,p2,size,color,dur){
     if(!this.effectsLayer)return;
+    if(fxVal('arrows')<=0)return;
     const p1={x:this.W*(0.15+Math.random()*0.7),y:this.H*(0.2+Math.random()*0.6)};
     const g=new PIXI.Graphics();
     this.effectsLayer.addChild(g);
@@ -13601,8 +15067,10 @@ class GameRenderer{
       return d&&!d.dead&&d.cont.visible;
     });
     const _as=(settings.arrowSpeed||100)/100;
-    const dur=500/2*(1/_as);
-    const size=30*((settings.arrowSize||100)/100);
+    const dur=300*(1/_as); // 他の矢印と同一の一定速度（サイズには依存しない）
+    // 太さ: b2b解除時に3分割した送信量(b2bCount/3)に比例
+    const per=Math.max(1,Math.floor(b2bCount/3));
+    const size=Math.min(96,14*per)*((settings.arrowSize||100)/100);
     const colors=[0xff006e,0xffbe0b,0x00f5ff,0x00ffcc,0xaa00ff];
     // 目的場所: 相手盤面全体にばらけさせる（中央集中しない・互いの近接を回避）
     let ends=[];
@@ -13646,8 +15114,10 @@ class GameRenderer{
     }catch(e){}
     if(!base)base=this._boardRandomPoint(d.cont,d.boardW,d.boardH);
     const _as=(settings.arrowSpeed||100)/100;
-    const dur=500/2*(1/_as);
-    const size=30*((settings.arrowSize||100)/100);
+    const dur=300*(1/_as); // 他の矢印と同一の一定速度（サイズには依存しない）
+    // 太さ: b2b解除時に3分割した送信量(b2bCount/3)に比例
+    const per=Math.max(1,Math.floor(b2bCount/3));
+    const size=Math.min(96,14*per)*((settings.arrowSize||100)/100);
     const colors=[0xff006e,0xffbe0b,0x00f5ff,0x00ffcc,0xaa00ff];
     // 目的場所: 自分の盤面全体にばらけさせる（近接回避）
     const ends=[];
@@ -13776,6 +15246,7 @@ class GameRenderer{
   _updateOpponentSmoke(pid, dt){
     const d=this.opBoardData[pid];
     if(!d||d.dead||!d.smokeLayer||settings.particles==='off'||settings.quality==='minimum')return;
+    if(fxVal('smoke')<=0)return;
     if(!d.cont.visible)return;
     if(!d.board){return;}
     // 積み上がり計算
@@ -13799,8 +15270,13 @@ class GameRenderer{
       return;
     }
 
-    // 煙レイヤー位置を cont に追従させる
-    d.smokeLayer.x=d.cont.x;d.smokeLayer.y=d.cont.y;
+    // 煙レイヤー位置を実際の描画矩形に追従させる（getBounds基準）
+    if(d.cont){
+      const bb=this._opBoardBounds(d);
+      d.smokeLayer.x=bb.x;d.smokeLayer.y=bb.y;
+      d.smokeLayer.rotation=0;
+      d.smokeLayer.scale.set(bb.width/(d.boardW||1),bb.height/(d.boardH||1));
+    }
 
     d.smokeTick=(d.smokeTick||0)+dt;
     const rate=Math.max(200,380-danger*180);
@@ -13855,7 +15331,7 @@ class GameRenderer{
     if (!this.boardCont || settings.particles==='off' || settings.quality==='minimum') return;
     const start = this._boardRandomPoint(d.cont, d.boardW, d.boardH);
     const _as=(settings.arrowSpeed||100)/100;
-    const dur=(Math.min(950,500+total*40)/2)*(1/_as);
+    const dur=300*(1/_as); // サイズ(攻撃量)に依存しない一定速度
     const size=Math.min(52,16+total*4)*((settings.arrowSize||100)/100);
     const colors=[0xff006e,0xffbe0b,0x00f5ff];
     for(let i=0;i<3;i++){
@@ -13881,6 +15357,9 @@ class SpectatorRenderer{
   _buildBoards(){
     const n=this.players.length;
     if(n===0)return;
+    // 再構築時は既存盤面を破棄して全盤面を作り直す（途中参加対応）
+    Object.values(this.opBoardData).forEach(d=>{try{d.cont.destroy({children:true});}catch(e){}});
+    this.opBoardData={};
     // セルサイズをプレイヤー数と画面幅から自動計算
     const maxCell=Math.floor(Math.min(this.W/(n*getGameCols()+n+1), this.H/(ROWS+4)));
     const cell=Math.max(8,Math.min(22,maxCell));
@@ -13926,13 +15405,15 @@ class SpectatorRenderer{
       this.opBoardData[p.id]={boardWrap,cont,boardGfx,scoreTxt:stxt,ppsTxt,apmTxt,vsTxt,gMeterGfx,effectsLayer,cell,bw,bh,board:null,currentPiece:null,dead:false,deadOverlay,deadTxt,score:0,pps:0,apm:0,vs:0,garbageQueue:[],sinkOffset:0,tilt:0,tiltTarget:0,particles:[]};
 
     });
+    // B2Bバッジを最前面へ（相手盤面に隠れないように）
+    if(this.b2bBadgeCont&&this.b2bBadgeCont.parent===this.root)this.root.addChild(this.b2bBadgeCont);
   }
   drawAll(){
     this.players.forEach(p=>this._drawBoard(p.id));
   }
   _drawBoard(pid){
     const d=this.opBoardData[pid];if(!d)return;
-    const g=d.boardGfx;g.clear();
+    const g=d.boardGfx;
     const {cell,bh}=d;
     
     // Stats update (値が変わった時だけ再設定)
@@ -13940,8 +15421,10 @@ class SpectatorRenderer{
     if(d.apmTxt){const _pv=Math.round(d.apm||0)+' APM';if(d.apmTxt.__c!==_pv){d.apmTxt.__c=_pv;d.apmTxt.text=_pv;}}
     if(d.vsTxt){const _pv=Math.round(d.vs||0)+' VS';if(d.vsTxt.__c!==_pv){d.vsTxt.__c=_pv;d.vsTxt.text=_pv;}}
 
-    // Garbage Meter
-    if(d.gMeterGfx){
+    // Garbage Meter（キュー変化+スライドアニメ中のみ再描画）
+    const _qChg=d.garbageQueue!==d._sigQ;
+    if(_qChg){d._sigQ=d.garbageQueue;d._meterUntil=performance.now()+420;}
+    if(d.gMeterGfx&&(_qChg||performance.now()<(d._meterUntil||0))){
       d.gMeterGfx.clear();
       if(d.garbageQueue && d.garbageQueue.length > 0){
         const now = performance.now();
@@ -13973,10 +15456,17 @@ class SpectatorRenderer{
     }
 
     const HIDDEN_ROWS=HIDDEN;
+    // ── 差分描画: 盤面/現在ピース/危険度に変化があった時だけ盤面を再描画 ──
+    const _cpS=d.currentPiece;
+    const _pieceSig=_cpS?(_cpS.x+'|'+Math.round(_cpS.y)+'|'+(((_cpS.rotation||0)%4)+4)%4+'|'+_cpS.type):'';
+    const totalQ = (d.garbageQueue||[]).reduce((s,g2)=>s+g2.lines,0);
+    const _sigChg=!d._sigInit||d.board!==d._sigB||_pieceSig!==d._sigP||totalQ!==(d._sigTQ||0);
+    if(!_sigChg)return;
+    d._sigInit=true;d._sigB=d.board;d._sigP=_pieceSig;d._sigTQ=totalQ;
+    g.clear();
     if(!d.board){g.beginFill(0x000010,0.3);g.drawRect(0,0,d.bw,bh);g.endFill();return;}
     
     // Danger Border
-    const totalQ = (d.garbageQueue||[]).reduce((s,g2)=>s+g2.lines,0);
     const bg = d.cont.children[0];
     if (bg && bg.clear) {
       bg.clear();
@@ -14168,7 +15658,7 @@ class SpectatorRenderer{
     const p2=this._boardCenter(dt);
     const _as=(settings.arrowSpeed||100)/100;
     const amt=attack||0;
-    const dur=(Math.min(950,500+amt*40)/2)*(1/_as);
+    const dur=300*(1/_as); // サイズ(攻撃量)に依存しない一定速度
     const size=Math.min(52,16+amt*4)*((settings.arrowSize||100)/100);
     const palette=[0xff006e,0xffaa00,0x00ffaa,0x00f5ff,0xaa00ff,0xffe600,0xff4dd2,0x4dff50];
     const color=palette[Math.floor(Math.random()*palette.length)];
@@ -14225,7 +15715,7 @@ class SpectatorRenderer{
   triggerOpponentLineClear(pid,count,spinType,isB2B,ren,allClear,attack,lockX,lockY){
     const d=this.opBoardData[pid];if(!d||d.dead)return;
     // 6ライン以上の攻撃を送った「瞬間」→ 相手自身の盤面でレンズ波紋
-    if((attack||0)>=6){
+    if((attack||0)>=10){
       const cellLocal=d.bw/getGameCols();
       _opRippleLaunch(d,d.cont,d.bw,d.bh,cellLocal,lockX,lockY);
     }
@@ -14303,28 +15793,39 @@ function _onBlurReset(){
   _dpadDasTimers={};
 }
 function handleKeyDown(e){
+  window._inputEventAt=performance.now(); // 入力→反映レイテンシの計測起点
+  const _ts=(typeof e.timeStamp==='number'&&e.timeStamp>0)?e.timeStamp:window._inputEventAt; // イベント発火基準（DAS計測のズレ排除）
   if(!gameState||!gameState.alive)return;
   // チャット・入力欄にフォーカスがある時はゲーム操作を全てブロック
   const ae=document.activeElement;
   if(ae&&(ae.tagName==='INPUT'||ae.tagName==='TEXTAREA'||ae.isContentEditable))return;
   if(keyState[e.code])return;
   keyState[e.code]=true;
+  // O(1)ルックアップ: code→アクション逆引きマップ（設定変更時にのみ再構築）
+  const _act=_getKeyActionMap()[e.code];
   // ゲーム用キーはブラウザのデフォルト動作を抑制
-  if(_keyCodes().includes(e.code))e.preventDefault();
-  if(_isKey(e,'left')){
-    gameState.move(-1);
-    dasState.dir = -1; dasState.dasStart = performance.now(); dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.initialMove = true; dasState.source = 'keyboard';
-  } else if(_isKey(e,'right')){
-    gameState.move(1);
-    dasState.dir = 1; dasState.dasStart = performance.now(); dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.initialMove = true; dasState.source = 'keyboard';
-  } else if(_isKey(e,'rotateCW'))gameState.rotate(1);
-  else if(_isKey(e,'rotateCCW'))gameState.rotate(-1);
-  else if(_isKey(e,'rotate180'))gameState.rotate180();
-  else if(_isKey(e,'softDrop'))startSoftDrop();
-  else if(_isKey(e,'hardDrop'))gameState.hardDrop();
-  else if(_isKey(e,'hold'))gameState.hold();
-  else if(_isKey(e,'undo')){if(isOfflineSolo||isSoloGame)gameState.undo();}
-  else if(_isKey(e,'reset')){if(isOfflineSolo||isSoloGame)gameState.resetBoard();}
+  if(_act)e.preventDefault();
+  if(_act==='left'){
+    const _it0=performance.now();gameState.move(-1);
+    window._lastInputLatency=performance.now()-window._inputEventAt; window._inputEventAt=0;
+    dasState.dir = -1; dasState.dasStart = _ts; dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.dasEngaged=false; dasState.initialMove = true; dasState.source = 'keyboard';
+  } else if(_act==='right'){
+    const _it0=performance.now();gameState.move(1);
+    window._lastInputLatency=performance.now()-window._inputEventAt; window._inputEventAt=0;
+    dasState.dir = 1; dasState.dasStart = _ts; dasState.arrAccum = 0; dasState.arrFrameAcc = 0; dasState.frame0 = _gameFrameCount; dasState.dasEngaged=false; dasState.initialMove = true; dasState.source = 'keyboard';
+  } else if(_act==='rotateCW')gameState.rotate(1);
+  else if(_act==='rotateCCW')gameState.rotate(-1);
+  else if(_act==='rotate180')gameState.rotate180();
+  else if(_act==='softDrop')startSoftDrop();
+  else if(_act==='hardDrop')gameState.hardDrop();
+  else if(_act==='hold')gameState.hold();
+  else if(_act==='undo'){if(isOfflineSolo||isSoloGame)gameState.undo();}
+  else if(_act==='reset'){if(isOfflineSolo||isSoloGame)gameState.resetBoard();}
+  // 全ゲームアクション: 遅延計測（同期レンダは廃止: Tickerループに一本化）
+  if(window._inputEventAt){
+    window._lastInputLatency=performance.now()-window._inputEventAt;
+    window._inputEventAt=0;
+  }
 }
 function handleKeyUp(e){
   keyState[e.code]=false;
@@ -14356,11 +15857,17 @@ function processDAS(dt){
   if(dasFrames){
     if(_gameFrameCount - (dasState.frame0||0) < dasRaw) return;
   }else if(elapsed < dasRaw) return;
-  // DAS delay passed, start ARR
+  // DAS delay passed, start ARR（遅延境界超過分をARRに繰り込み初回移動を即座に）
   if(arrRaw===0){
     // Instant ARR: move every frame
     while(gameState.alive && gameState.move(dasState.dir));
     return;
+  }
+  if(!dasState.dasEngaged){
+    dasState.dasEngaged=true;
+    if(!arrFramesU && dasState.dasStart!==undefined){
+      dasState.arrAccum += Math.min(dt, Math.max(0, elapsed-dasRaw));
+    }
   }
   if(arrFramesU){
     dasState.arrFrameAcc=(dasState.arrFrameAcc||0)+1;
@@ -14456,8 +15963,8 @@ socket.on('opponent_update',(data)=>{
   }
   const p=renderer.players.find(pl=>pl.id===id);
   if(p){p.score=score;p.lines=lines;p.level=level;}
-  renderer.updateVisibleOpponents&&renderer.updateVisibleOpponents();
-  renderer.drawOpponentBoard(id);
+
+  
 });
 
 // BOT board update (same structure as opponent_update)
@@ -14474,7 +15981,7 @@ socket.on('bot_update',(data)=>{
     const prevB2b=d.b2bCount||0;
     const now=performance.now();
     const lastFire=d._b2bBreakArrowsAt||0;
-    if(prevB2b>=4&&b2bCount===0&&(now-lastFire)>1500&&!d.dead){
+    if(prevB2b>=4&&b2bCount===0&&(now-lastFire)>900&&!d.dead){
       if(renderer._spawnBotB2BBreakArrows&&settings.quality!=='low'&&settings.quality!=='minimum'){
         renderer._spawnBotB2BBreakArrows(d,prevB2b);
         d._b2bBreakArrowsAt=now;
@@ -14497,8 +16004,8 @@ socket.on('bot_update',(data)=>{
   if(d.scoreTxt)d.scoreTxt.text=(score||0).toString().padStart(7,'0');
   
   if(isSpectator)return;
-  renderer.updateVisibleOpponents&&renderer.updateVisibleOpponents();
-  renderer.drawOpponentBoard(id);
+
+  
   // Trigger bomb explosion effects on opponent board
   if(bombExplodedCells&&bombExplodedCells.length>0&&renderer.onOpponentBombExplode){
     renderer.onOpponentBombExplode(id,bombExplodedCells);
@@ -14584,6 +16091,8 @@ socket.on('opponent_piece_update',({id,currentPiece})=>{
 
 // QP: 盤面・ミノ・NEXT/HOLD の高頻度同期（100ms）。パス再生中は現在ミノを上書きしない。
 socket.on('qp_live_update',({players})=>{
+  // 軽量化(optLiveHalf): 適用を5Hzに間引き
+  if(settings.optLiveHalf){ window._liveSkip=!(window._liveSkip); if(window._liveSkip)return; }
   if(!renderer||!Array.isArray(players))return;
   for(const p of players){
     const id=p.id;if(!id)continue;
@@ -14621,6 +16130,7 @@ socket.on('qp_live_update',({players})=>{
 
 socket.on('qp_duo_beam',({fromId,toId,attack,lockX,lockY})=>{
   if(!renderer||!renderer._spawnDuoLightning||settings.particles==='off'||settings.quality==='minimum')return;
+  if(fxVal('duoBeam')<=0)return;
   const lx=Number.isFinite(lockX)?lockX:0;
   const ly=Number.isFinite(lockY)?lockY:HIDDEN+5;
   const opStart=(id)=>{
@@ -14653,13 +16163,13 @@ socket.on('qp_duo_beam',({fromId,toId,attack,lockX,lockY})=>{
   }
 });
 
-socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,duoHard,duoHardDirect,seriality,fromPuyo,backfire})=>{
+socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,duoHard,duoHardDirect,seriality,fromPuyo,backfire,windupChunk})=>{
   const h3 = holes3 || 0;
   const dhrd = duoHardDirect || duoHard; // duo hard: サーバーは duoHardDirect=true で送る（旧duoHard互換）
   console.log(`[RCV GARBAGE] lines=${lines} fromId=${fromId} holes3=${h3} mod=${targetMod} hasPuyo=${!!puyoGameState} puyoAlive=${puyoGameState?.alive} hasTetris=${!!gameState} duoHard=${!!dhrd} holeCol=${holeCol} backfire=${!!backfire}`);
   ReplayRecorder.record('receive_garbage',{lines,fromId,holes3:h3});
   if(puyoGameState&&puyoGameState.alive){
-    const mult=roomSettings.garbageMultiplier||2;
+    const mult=roomSettings.garbageMultiplier||5;
     console.log(`[RCV GARBAGE] -> puyo convert: ${lines}*${mult}=${lines*mult} ojama`);
     puyoGameState.queueOjama(lines * mult);
     return;
@@ -14667,6 +16177,34 @@ socket.on('receive_garbage',({lines,fromId,holes3,targetMod,targetMods,holeCol,d
   if(!gameState){console.log('[RCV GARBAGE] -> no gameState, drop');return;}
   // 受信攻撃: 相手の盤面→自分の盤面へ矢印
   if(renderer&&renderer.onLinesReceived)renderer.onLinesReceived(lines,fromId);
+  // windupチャンク(4+4+4+残り): サーバーが0.5秒間隔で配信済みなので到着次第即適用する。
+  // キューに入れると同じ穴のチャンクがマージされて一括出現になってしまう。
+  if(windupChunk){
+    // ロックmod: windup通過分も即時出現処理に通す（queueGarbage内のrock分岐で即時適用される）
+    if(typeof myHasMod==='function'&&myHasMod('rock')){
+      console.log(`[RCV GARBAGE] -> windup chunk rock queueGarbage(${lines})`);
+      gameState.queueGarbage(lines,fromId,0,targetMod,holeCol,false,seriality,fromPuyo,targetMods);
+      return;
+    }
+    // windupチャンク: 警告表示から1秒後・0.5秒おきのスケジュールどおりキューへ入れる。
+    // 到着時刻をそのままreadyAtにするため、警告消滅後にまとめて出ることはない。
+    const cols=getGameCols();
+    const wser=(seriality===undefined||seriality===null)?0.3:Math.max(0,Math.min(1,seriality));
+    const wbase=(holeCol!==undefined&&holeCol!==null)?holeCol:Math.floor(Math.random()*cols);
+    const wready=performance.now()+150;
+    const wlines=lines|0;
+    console.log(`[RCV GARBAGE] -> windup chunk queue(${wlines}) holeCol=${wbase} readyAt=+150ms`);
+    while(wlines>0){
+      const chunk=Math.min(wlines,10);
+      let col;
+      if(gameState._lastGarbageHoleCol>=0&&Math.random()<wser)col=gameState._lastGarbageHoleCol;
+      else col=wbase;
+      col=Math.max(0,Math.min(cols-1,col|0));
+      gameState.garbageQueue.push({lines:chunk,fromId,readyAt:wready,holeCol:col,holes3:0,seriality:wser});
+      wlines-=chunk;
+    }
+    return;
+  }
   // duo hard: 相方からの直列穴ゴミはキューせず即座に盤面へ出現
   if(duoHardDirect){
     console.log(`[RCV GARBAGE] -> applyGarbageDirect(${lines}) holeCol=${holeCol} seriality=${seriality}`);
@@ -14726,6 +16264,20 @@ socket.on('COUNTDOWN_RESTART', ({seconds}) => {
   }, 1000);
 });
 
+// QP: 進行中の試合へ途中参加したプレイヤーを自分の画面に追加
+socket.on('qp_player_joined_mid',({player})=>{
+  if(!player||!player.id)return;
+  if(!roomPlayers.find(p=>p.id===player.id))roomPlayers.push(player);
+  if(typeof qpPlayers!=='undefined'&&Array.isArray(qpPlayers)&&!qpPlayers.find(p=>p.id===player.id)){qpPlayers.push({...player,alive:true,score:0,lines:0,level:1});qpPlayerMap[player.id]=qpPlayers[qpPlayers.length-1];}
+  addChatSystem(`👋 ${player.name||'?'} が試合に参加しました`);
+  if(renderer&&!renderer.opBoardData[player.id]){
+    renderer.players.push(player);
+    if(renderer.opponentPlayers&&!renderer.opponentPlayers.find(p=>p.id===player.id))renderer.opponentPlayers.push(player);
+    try{ renderer.buildOpponentBoards&&renderer.buildOpponentBoards(); }catch(e){}
+    try{ renderer._buildBoards&&renderer._buildBoards(); }catch(e){}
+  }
+});
+
 socket.on('player_dead',({id,name})=>{
   ReplayRecorder.record('player_dead',{id,name});
   addChatSystem(`💀 ${name} eliminated!`);
@@ -14738,9 +16290,9 @@ socket.on('opponent_spin',({id,spinType})=>{
   if(renderer&&renderer.triggerOpponentSpin)renderer.triggerOpponentSpin(id,spinType);
 });
 
-socket.on('opponent_line_clear',({id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount})=>{
-  ReplayRecorder.record('opponent_line_clear',{id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount});
-  if(renderer&&renderer.triggerOpponentLineClear)renderer.triggerOpponentLineClear(id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount);
+socket.on('opponent_line_clear',({id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount,clearRows})=>{
+  ReplayRecorder.record('opponent_line_clear',{id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount,clearRows});
+  if(renderer&&renderer.triggerOpponentLineClear)renderer.triggerOpponentLineClear(id,count,spinType,isB2B,ren,allClear,attack,lockX,lockY,b2bCount,clearRows);
 });
 
 socket.on('attack_sent',({fromId,toId,attack,clearRows,cancelledByGarbage,lockX,lockY})=>{
@@ -14751,47 +16303,36 @@ socket.on('attack_sent',({fromId,toId,attack,clearRows,cancelledByGarbage,lockX,
     if(renderer.showAttackArrow && fromId!==myId && toId!==myId) renderer.showAttackArrow(fromId,toId,attack);
     return;
   }
-  if(fromId===myId){
-    // My attack going to opponent — update gauge immediately
-    const opData=renderer.opPuyoData?.[toId]||renderer.opBoardData?.[toId];
-    if(opData) opData.ojamaQueue=(opData.ojamaQueue||0)+(attack&~1);
-    // こちらが攻撃 → 相手の盤面を揺らす（揺れの大きさは settings.shakeIntensity 可変）
-    try{
-      const targetD=renderer.opBoardData?.[toId];
-      if(renderer.shakeOpponentBoard && targetD && attack>0){
-        renderer.shakeOpponentBoard(targetD,attack);
-      }
-    }catch(e){}
-    // Show cancellation on opponent's board from lock position
-    if(cancelledByGarbage>0 && renderer.opBoardData && renderer.opBoardData[toId]){
-      const d=renderer.opBoardData[toId];
-      if(typeof renderer.onOpponentGarbageCancelled==='function')renderer.onOpponentGarbageCancelled(toId,cancelledByGarbage);
-      let sx,sy;
-      if(lockX!=null&&lockY!=null&&d){
-        sx=d.origX+(lockX+2)*CELL;
-        sy=d.origY+(lockY-HIDDEN+2)*CELL;
-      }else{
-        sx=d.origX+d.boardW/2;
-        sy=d.origY+d.boardH*0.5;
-      }
-      renderer.showOpponentAttackNumber(toId,-cancelledByGarbage,sx,sy);
-    }
-  } else if(toId===myId){
-    // Opponent/bot attack incoming — from lock position
-    if(!renderer.opBoardData) return;
-    const d=renderer.opBoardData[fromId];
-    if(d){
-      let sx,sy;
-      if(lockX!=null&&lockY!=null){
-        sx=d.origX+(lockX+2)*CELL;
-        sy=d.origY+(lockY-HIDDEN+2)*CELL;
-      }else{
-        sx=d.origX+d.boardW/2;
-        sy=d.origY+d.boardH*0.3;
-      }
-      if(attack>0) renderer.showOpponentAttackNumber(fromId,attack,sx,sy);
-    }
-  }
+if(fromId===myId){
+// My attack going to opponent — update gauge immediately
+const opData=renderer.opPuyoData?.[toId]||renderer.opBoardData?.[toId];
+if(opData) opData.ojamaQueue=(opData.ojamaQueue||0)+(attack&~1);
+// こちらが攻撃 → 相手の盤面を揺らす（揺れの大きさは settings.shakeIntensity 可変）
+try{
+const targetD=renderer.opBoardData?.[toId];
+if(renderer.shakeOpponentBoard && targetD && attack>0){
+renderer.shakeOpponentBoard(targetD,attack);
+}
+}catch(e){}
+} else {
+// 他人（相方・相手・bot）の攻撃: 相殺分はその人の盤面のミノ位置から
+if(cancelledByGarbage>0 && renderer.opBoardData && renderer.opBoardData[fromId]){
+const d=renderer.opBoardData[fromId];
+if(typeof renderer.onOpponentGarbageCancelled==='function')renderer.onOpponentGarbageCancelled(fromId,cancelledByGarbage);
+let sx,sy;
+if(lockX!=null&&lockY!=null){
+const bb=renderer._opBoardBounds(d);
+const rowsV=d.boardH/(d.cell||CELL);
+sx=bb.x+((lockX+2)/getGameCols())*bb.width;
+sy=bb.y+((lockY-HIDDEN+2)/rowsV)*bb.height;
+}else{
+const bb=renderer._opBoardBounds(d);
+sx=bb.x+bb.width/2;
+sy=bb.y+bb.height*0.5;
+}
+renderer.showOpponentAttackNumber(fromId,-cancelledByGarbage,sx,sy);
+}
+}
 });
 
 socket.on('round_end',(data)=>{
@@ -14903,11 +16444,16 @@ function showRoundCurtain(data){
   _curtainPointAnimToken++;
   const token=_curtainPointAnimToken;
   const scores=data.scores||[];
-  const opponent=scores.find(s=>s.id!==myId)||null;
-  const leftScore=scores.find(s=>s.id===myId)||null;
+  // 観戦時は自分がスコアにいない → 上位2名を左右に表示
+  const _isSpec=!(scores.some(s=>s.id===myId));
+  const leftScore=_isSpec?(scores[0]||null):(scores.find(s=>s.id===myId)||null);
+  const opponent=(_isSpec?(scores[1]||null):(scores.find(s=>s.id!==myId)||null))||null;
+  const leftId=leftScore?leftScore.id:myId;
+  const rightId=opponent?opponent.id:null;
   const points=data.points||{};
   const setText=(id,text)=>{const el=document.getElementById(id);if(el)el.textContent=text;};
   setText('curtain-left-name',leftScore?leftScore.name:myName);
+  if(_isSpec)setText('curtain-round-label',`ROUND ${data.round||1} / FIRST TO ${data.target||7} (観戦)`);
   setText('curtain-right-name',opponent?opponent.name:'OPPONENT');
   setText('curtain-left-points','0');
   setText('curtain-right-points','0');
@@ -14922,7 +16468,7 @@ function showRoundCurtain(data){
   overlay.classList.remove('open','closing');
   void overlay.offsetWidth;
   overlay.classList.add('open');
-  const leftTarget=points[myId]||0,rightTarget=opponent?(points[opponent.id]||0):0;
+  const leftTarget=points[leftId]||0,rightTarget=rightId?(points[rightId]||0):0;
   setTimeout(()=>{
     if(token!==_curtainPointAnimToken||!overlay.classList.contains('open'))return;
     const start=performance.now();
@@ -15224,6 +16770,7 @@ function _dpadStartDAS(key, action, repeatMs) {
     dasState.arrAccum = 0;
     dasState.arrFrameAcc = 0;
     dasState.frame0 = _gameFrameCount;
+    dasState.dasEngaged=false;
     dasState.initialMove = true;
     dasState.source = 'dpad';
   }
@@ -15711,7 +17258,7 @@ function onMobileTouchCancel(e) {
 // ===========================
 
 const PUYO_COLS = 6;
-const PUYO_ROWS = 13; // row0=hidden, rows 1-12 visible
+const PUYO_ROWS = 14; // 公式準拠14段: row0=14段目(幽霊段・即消滅), row1=13段目(隠し), rows2-13=可視12段
 const PUYO_CELL = 46; // cell size in pixels (base, scaled by renderer)
 const PUYO_COLOR_COUNT = 4; // 4 colors for fairness
 // color index: 0=empty, 1=red, 2=green, 3=blue, 4=yellow, 5=purple(unused by default), 6=ojama
@@ -15759,12 +17306,35 @@ class PuyoGame {
     this._topOutPending = false; // 消え・落下アニメーション完了後に判定するゲームオーバー
     this._topOutTimer = null;
     this.lastPlacementCleared = false; // 前回の設置で消えたか
-    this.garbageRate = 1.0;  // おじゃまレート（参考コード準拠）
+    this.garbageRate = 1.0;  // おじゃまレート（puyotetMode時はpuyoPowerMultと同期）
+    this._scoreRemainder = 0;    // おじゃま計算の端数（得点×レート mod 70）
+    this._allClearBonus = false; // 全消しボーナスフラグ
+    this._pairCount = 0;         // ツモ配分用（最初の2手は3色制限）
+    this._firstPairSame = false;
+    this._firstPairColor = 0;
     this._spawnPair();
   }
 
   _randColor(){ return (Math.floor(this.rng() * PUYO_COLOR_COUNT) + 1); }
-  _makePair(){ return [this._randColor(), this._randColor()]; }
+  // 公式準拠ツモ配分: 最初の2手（4ぷよ）は最大3色まで、かつ同色4ぷよは出現しない
+  _makePair(){
+    const hand=this._pairCount||0;
+    this._pairCount=hand+1;
+    const maxC=Math.min(3,PUYO_COLOR_COUNT);
+    if(hand>=2) return [this._randColor(), this._randColor()];
+    let a=Math.floor(this.rng()*maxC)+1;
+    let b=Math.floor(this.rng()*maxC)+1;
+    // 2手目: 初手が同色ペアだった場合、同色4ぷよ（同色ペアの重複）を禁止
+    if(hand===1&&this._firstPairSame){
+      let guard=0;
+      while(a===b&&a===this._firstPairColor&&guard++<10){
+        b=Math.floor(this.rng()*maxC)+1;
+        if(b===this._firstPairColor&&a===this._firstPairColor) a=(a%maxC)+1;
+      }
+    }
+    if(hand===0){ this._firstPairSame=(a===b); this._firstPairColor=a; }
+    return [a,b];
+  }
 
   _satPos(){
     if(!this.current) return [0,0];
@@ -15780,7 +17350,7 @@ class PuyoGame {
   }
 
   move(dx){
-    if(!this.alive||!this.current)return false; // dropping中も移動可能
+    if(!this.alive||!this.current||this._inChain||this.dropping)return false;
     const np=this.current.pivotC+dx;
     if(this._isValid(this.current.pivotR, np, this.current.rotation)){
       this.current.pivotC=np;
@@ -15790,36 +17360,56 @@ class PuyoGame {
   }
 
   rotate(dir){
-    // dir: +1=CW, -1=CCW
-    if(!this.alive||!this.current)return; // dropping中も回転可能
+    // dir: +1=CW, -1=CCW。連鎖中・落下中は受け付けない
+    if(!this.alive||!this.current||this._inChain||this.dropping)return;
     const newRot=((this.current.rotation+(dir>0?1:3))%4+4)%4;
     const pr=this.current.pivotR, pc=this.current.pivotC;
 
-    // 180 rotate check: if both lateral neighbors are blocked
+    // クイックターン: 両脇が塞がっているとき、同方向を400ms以内に2回押すと180度回転
     const rotL=(this.current.rotation+3)%4, rotR=(this.current.rotation+1)%4;
     const[,dcL]=PUYO_SAT[rotL], [,dcR]=PUYO_SAT[rotR];
     const lBlk=!this._isValid(pr,pc+dcL,this.current.rotation);
     const rBlk=!this._isValid(pr,pc+dcR,this.current.rotation);
     if(lBlk&&rBlk){
-      const rot2=(this.current.rotation+2)%4;
-      if(this._isValid(pr,pc,rot2)){
-        this.current.rotation=rot2;
-        this.current.colors=[this.current.colors[1],this.current.colors[0]];
-        return;
+      const now=performance.now();
+      if(this._qtDir===dir&&(now-(this._qtTime||0))<400){
+        this._qtDir=null;this._qtTime=0;
+        const rot2=(this.current.rotation+2)%4;
+        if(this._isValid(pr,pc,rot2)){
+          this.current.rotation=rot2;
+          this.current.colors=[this.current.colors[1],this.current.colors[0]];
+          if(typeof _puyoOnRotate==='function') _puyoOnRotate(dir);
+          return;
+        }
+      } else {
+        this._qtDir=dir;this._qtTime=now;
       }
+    } else {
+      this._qtDir=null;this._qtTime=0;
     }
 
     if(this._isValid(pr,pc,newRot)){
       this.current.rotation=newRot;
       if(typeof _puyoOnRotate==='function') _puyoOnRotate(dir);
-    } else {
-      for(const kc of[1,-1,2,-2]){
-        if(this._isValid(pr,pc+kc,newRot)){
-          this.current.pivotC+=kc;
-          this.current.rotation=newRot;
-          if(typeof _puyoOnRotate==='function') _puyoOnRotate(dir);
-          break;
-        }
+      return;
+    }
+    // 壁蹴り: 左右1マスのみ（2マス蹴りは公式に無い）
+    for(const kc of[1,-1]){
+      if(this._isValid(pr,pc+kc,newRot)){
+        this.current.pivotC+=kc;
+        this.current.rotation=newRot;
+        if(typeof _puyoOnRotate==='function') _puyoOnRotate(dir);
+        return;
+      }
+    }
+    // 床蹴り: 壁蹴りでも回転できない場合、pivotを1段上へ持ち上げて回転できるか判定
+    for(const kc of[0,1,-1]){
+      if(this._isValid(pr-1,pc+kc,newRot)){
+        this.current.pivotR=pr-1;
+        this.current.pivotC=pc+kc;
+        this.current.rotation=newRot;
+        if(typeof _puyoOnRotate==='function') _puyoOnRotate(dir);
+        return;
       }
     }
   }
@@ -15829,7 +17419,7 @@ class PuyoGame {
   // 旧sat位置が新pivot になり、satはPUYO_SAT[rot+2] = -PUYO_SAT[rot] を向くので
   // ちょうど「旧pivot」を指す。色も入れ替える（入れ替えないと180度にならない）。
   rotate180(){
-    if(!this.alive||!this.current)return;
+    if(!this.alive||!this.current||this._inChain||this.dropping)return;
     const rot=this.current.rotation;
     const[dr,dc]=PUYO_SAT[rot];
     const newRot=(rot+2)%4;
@@ -15850,17 +17440,12 @@ class PuyoGame {
   }
 
   softDrop(){
-    if(!this.alive||this.dropping||!this.current)return;
-    this._moveDown();
+    if(!this.alive||this.dropping||this._inChain||!this.current)return;
+    if(this._moveDown()){ this.score++; } // ソフトドロップ1マス1点
   }
 
   hardDrop(){
-    if(!this.alive||this.dropping||!this.current)return;
-    // 連鎖中はポジションだけ落としてロックしない
-    if(this._inChain){
-      while(this._moveDown()){}
-      return;
-    }
+    if(!this.alive||this.dropping||this._inChain||!this.current)return;
     while(this._moveDown()){}
     this._lock();
   }
@@ -15894,7 +17479,7 @@ class PuyoGame {
       if(this.current&&!this._isValid(this.current.pivotR+1,this.current.pivotC,this.current.rotation)){
         this._lock();
       }
-    },500);
+    },120);
   }
 
   _cancelLock(){
@@ -15948,6 +17533,7 @@ class PuyoGame {
     if(sr>=1) lockPositions.push([sr,sc]);
     if(typeof _puyoOnLock==='function') _puyoOnLock(lockPositions);
 
+    this._clearGhostRow();
     this._resolveChain();
   }
 
@@ -15997,13 +17583,15 @@ class PuyoGame {
     const ready=[];
     const waiting=[];
     for(const v of this.ojamaQueue){
-      if(now-(v.time||0)>=(v.readyMs||1000)) ready.push(v.amount);
+      if(now-(v.time||0)>=(v.readyMs||0)) ready.push(v.amount);
       else waiting.push(v);
     }
     this.ojamaQueue=waiting;
     let total=ready.reduce((s,v)=>s+v,0);
     if(total<=0)return;
-    // 全準備完了分を一度に配置（row0から下へ全行を埋める）
+    // 公式準拠: 1回の無消去着手で降すおじゃまは最大30個（5段分）。超過分はキューへ持ち越す
+    total=Math.min(total,30);
+    // 最上段から順に空きマスへ配置（重複なしランダム列に1個ずつ。端数列の偏りを防ぐ）
     for(let r=0; r<PUYO_ROWS && total>0; r++){
       const cols=[0,1,2,3,4,5].sort(()=>this.grng()-0.5);   // ピース列に影響させない別乱数を使う
       for(const c of cols){
@@ -16013,8 +17601,6 @@ class PuyoGame {
         total--;
       }
     }
-    // 盤面に入りきらなかった分は次回へ
-    if(total>0) this.ojamaQueue.push({amount:total, time:performance.now()});
     // 置いただけでは row0 に浮いたままなので、必ず重力を掛けて自列の上に落ち着かせる。
     // これをしないと、13個以上のおじゃまを受けた瞬間に spawn 位置(row0/row1 の col2)が
     // 埋まって _checkTopOut() が真になり、積み上がりが空でも即ゲームオーバーになる。
@@ -16088,26 +17674,19 @@ class PuyoGame {
       }
       this._chainAttack=0;
       this._emitBoard();
-      const spawnedInChain=this._chainSpawned;
       this._chainSpawned=false;
       // ゲームオーバー判定はぷよが消え、落ちきってから行う
       if(this._checkTopOut()){ this._deferTopOut(); return; }
-      if(!spawnedInChain) this._spawnPair();
+      // ロック済みなら次のツモを出す（current===null の間は操作不可のため必須）
+      if(!this.current) this._spawnPair();
       return;
     }
 
     this.chain++;
     if(this.chain===1){
       this._updateCombo(true);
-      // すでにゴミがたまっている状態で消したら、2 + combo数 ぶんを追加で相殺する
-      // （連鎖1段＝着手1回につき1回だけ）。キューに残っている分のみが対象で、
-      // 余った分は攻撃にはしない。
-      if(this._queuedOjama()>0) this._cancelQueuedOjama(2+(this.comboCount||0));
-      // 連鎖開始時に次のぷよを即座にスポーン（操作可能に）
-      this.dropping=false;
-      this._chainSpawned=this._spawnPair(); // flag: enqueueしたのでchain=0ではspawnしない
-      this.chain=1; // chain counter preserved
-      this.dropping=false;
+      // 公式準拠: 連鎖中の追加相殺ボーナス・先行スポーンは廃止。
+      // 次のツモは連鎖アニメと落下が完全に終わってから（!pops.length 分岐で _spawnPair）
     }
 
     // 消えるセルを確定させる（通常色4個以上のグループ ＋ そのセルに直接隣接するおじゃま）。
@@ -16138,17 +17717,29 @@ class PuyoGame {
     const normalPuyos=pops.reduce((s,g)=>s+g.cells.length,0);
     const clearedPuyos=normalPuyos;
     const stepScore=this._puyoChainScore(this.chain,pops,clearedPuyos);
-    const baseGarbage=Math.floor(stepScore*this.garbageRate/70);
-    const stepAttack=baseGarbage;
+    this.score+=stepScore; // 得点を正式に加算
+    // 端数繰り越し: おじゃま計算の切り捨て分（得点×レート mod 70）を次ステップへ持ち越す
+    this._scoreRemainder=(this._scoreRemainder||0)+stepScore*this.garbageRate;
+    let baseGarbage=Math.floor(this._scoreRemainder/70);
+    this._scoreRemainder-=baseGarbage*70;
+    let stepAttack=baseGarbage;
+    // 全消しボーナス: 前回の着手で盤面が空になっていれば +30個（2100点相当）
+    if(this._allClearBonus){ stepAttack+=30; this._allClearBonus=false; }
 
     if(stepAttack>0){
+      // 通常モード(4wide以外): 最初の14ミノまでは相殺力2倍
+      let cancelAmt=stepAttack;
+      if(!fourWideMode&&(this.pieceCount||0)<14) cancelAmt=stepAttack*2;
       // 相殺処理: 受け取り予定のおじゃまをキャンセル（余りは攻撃として加算）
-      const cancelled=this._cancelQueuedOjama(stepAttack);
-      this._chainAttack+=Math.max(0,stepAttack-cancelled);
+      const cancelled=this._cancelQueuedOjama(cancelAmt);
+      this._chainAttack+=Math.max(0,stepAttack-Math.ceil(cancelled/(cancelAmt/stepAttack||1)));
     }
 
     // Pop cells
     for(const[r,c]of poppingCells) this.board[r][c]=0;
+    this._gravity();
+    // 全消し判定: 盤面の全ぷよ（おじゃま含む）がゼロなら次の連鎖で +30個
+    if(this.board.every(row=>row.every(c=>c===0))) this._allClearBonus=true;
 
     // Emit pop event for renderer effects
     if(typeof _puyoOnPop==='function') _puyoOnPop(poppingCells, this.chain, this.comboCount||0);
@@ -16176,6 +17767,7 @@ class PuyoGame {
       }
     }
     if(moved.length>0&&typeof _puyoOnFall==='function') _puyoOnFall(moved);
+    this._clearGhostRow();
   }
 
   _findGroups(){
@@ -16205,9 +17797,10 @@ class PuyoGame {
   queueOjama(ojama){
     const amt=Math.max(0,ojama|0);
     if(amt<=0)return;
-    // 準備完了までの時間 = ゲージに積まれた合計おじゃま数 / 2 秒（量が多いほど降るまで長い）
+    // 準備完了までの時間: puyotetMode のみゲージ量に比例（total×500ms）。
+    // 通常のぷよ対戦では遅延なし（次の無消去着手で即座に降下）
     const total=this._queuedOjama()+amt;
-    const readyMs=total*500;
+    const readyMs=(typeof puyotetMode!=='undefined'&&puyotetMode)?total*500:0;
     this.ojamaQueue.push({amount:amt, time:performance.now(), readyMs});
     this._emitBoard();
   }
@@ -16228,7 +17821,12 @@ class PuyoGame {
   }
 
   _checkTopOut(){
-    return this.board[0][2]!==0||this.board[1][2]!==0;
+    // 公式準拠: 窒息判定は可視最上段(3列目)のみ。13段目(row1)に乗っただけではゲームオーバーにならない
+    return this.board[2]&&this.board[2][2]!==0;
+  }
+  // 幽霊段(14段目=row0)のぷよを消滅させる
+  _clearGhostRow(){
+    for(let c=0;c<PUYO_COLS;c++) this.board[0][c]=0;
   }
 
   _isSettlingAnims(){
@@ -16679,21 +18277,31 @@ class PuyoRenderer {
     const{_cell:cell}=this;
     const game=this.game; if(!game)return;
 
-    // ─ ピンチ炎演出 (noise-based: 枠外から勢いよく噴射) ─
-    this._fireGfx.clear();
+    // ─ ピンチ炎演出 (noise-based: 枠外から勢いよく噴射) — プール済みADDスプライト ─
     let highest=PUYO_ROWS;
-    for(let r=0;r<PUYO_ROWS;r++){
+    for(let r=2;r<PUYO_ROWS;r++){
       if(game.board[r].some(c=>c!==0)){ highest=r; break; }
     }
-    if(highest<=4){
+    if(highest<=5){
+      if(!this._fireSpPool)this._fireSpPool=[];
+      if(!this._fireSps)this._fireSps=[];
+      if(!this._fireTex)this._fireTex=fxTexture('glow');
       const now=performance.now();
       const p=this._sc;
       const bW=this._bW, bH=this._bH;
-      const intensity=Math.max(0,1-(highest/4));
+      const intensity=Math.max(0,1-((highest-1)/4));
       const edgePoints=[
         {x:0,y:0,dx:1,dy:1},{x:bW,y:0,dx:-1,dy:1},
         {x:0,y:bH,dx:1,dy:-1},{x:bW,y:bH,dx:-1,dy:-1}
       ];
+      let _fi=0;
+      const _put=(x,y,sz,col,a)=>{
+        let sp;
+        if(_fi<this._fireSps.length)sp=this._fireSps[_fi];
+        else{sp=this._fireSpPool.pop()||new PIXI.Sprite(this._fireTex);sp.anchor.set(0.5);sp.blendMode=PIXI.BLEND_MODES.ADD;this._myBoardCont.addChild(sp);this._fireSps.push(sp);}
+        _fi++;
+        sp.x=x;sp.y=y;sp.width=sz*2;sp.height=sz*2;sp.tint=col;sp.alpha=Math.max(0,Math.min(1,a));sp.visible=true;
+      };
       // 四隅からの噴射 (large, shooting outward)
       for(const ep of edgePoints){
         for(let i=0;i<8;i++){
@@ -16704,22 +18312,8 @@ class PuyoRenderer {
           const oy=ep.dy*outward+(Math.random()-0.5)*16*p;
           const sz=(10+Math.sin(now*0.018+i*3.7)*6+noise*10)*p*Math.min(1,intensity+0.3);
           const alpha=0.3+noise*0.25+intensity*0.3;
-          // Outer glow (large)
-          this._fireGfx.beginFill(0xff3300,alpha*0.35);
-          this._fireGfx.drawCircle(ep.x+ox,ep.y+oy,sz*2.0);
-          this._fireGfx.endFill();
-          // Mid flame
-          this._fireGfx.beginFill(0xff6600,alpha*0.55);
-          this._fireGfx.drawCircle(ep.x+ox*0.8,ep.y+oy*0.8,sz*1.2);
-          this._fireGfx.endFill();
-          // Core flame
-          this._fireGfx.beginFill(0xffaa00,alpha*0.8);
-          this._fireGfx.drawCircle(ep.x+ox*0.5,ep.y+oy*0.5,sz*0.6);
-          this._fireGfx.endFill();
-          // Hot inner core
-          this._fireGfx.beginFill(0xffee66,alpha*0.6);
-          this._fireGfx.drawCircle(ep.x+ox*0.25,ep.y+oy*0.25,sz*0.25);
-          this._fireGfx.endFill();
+          _put(ep.x+ox,ep.y+oy,sz*2.0,0xff3300,alpha*0.55);
+          _put(ep.x+ox*0.6,ep.y+oy*0.6,sz*1.1,0xffaa00,alpha*0.9);
         }
       }
       // 側面からの炎 (left/right)
@@ -16732,33 +18326,34 @@ class PuyoRenderer {
           const sz=(8+noise*14)*p*intensity;
           const dx=(side===0?-1:1)*(8+noise*25)*p*intensity;
           const dy=(Math.random()-0.5)*14*p;
-          this._fireGfx.beginFill(0xff4400,0.3*intensity);
-          this._fireGfx.drawCircle(sx+dx,sy+dy,sz*1.6);
-          this._fireGfx.beginFill(0xff8800,0.4*intensity);
-          this._fireGfx.drawCircle(sx+dx,sy+dy,sz*0.9);
-          this._fireGfx.beginFill(0xffcc44,0.25*intensity);
-          this._fireGfx.drawCircle(sx+dx,sy+dy,sz*0.4);
-          this._fireGfx.endFill();
+          _put(sx+dx,sy+dy,sz*1.6,0xff8800,0.45*intensity);
         }
       }
+      for(let i=_fi;i<this._fireSps.length;i++)this._fireSps[i].visible=false;
+    } else if(this._fireSps){
+      for(const _fsp of this._fireSps)_fsp.visible=false;
     }
 
-    // ─ セルスプライト更新 ─
+    // ─ セルスプライト更新（テクスチャ差分のみ反映） ─
     for(let r=0;r<12;r++){
       for(let c=0;c<PUYO_COLS;c++){
-        const color=game.board[r+1]?.[c]??0;
+        const color=game.board[r+2]?.[c]??0;
         const sp=this._cellSp[r][c];
-        if(color===0||(this._fallAnimCells&&this._fallAnimCells.has(`${r+1},${c}`))){
-          sp.visible=false;
+        if(color===0||(this._fallAnimCells&&this._fallAnimCells.has(`${r+2},${c}`))){
+          if(sp.visible)sp.visible=false;
         } else {
-          sp.texture=this._getPuyoTex(color,cell);
-          sp.visible=true;
+          const tex=this._getPuyoTex(color,cell);
+          if(sp.texture!==tex)sp.texture=tex;
+          if(!sp.visible)sp.visible=true;
           sp.scale.set(1);
         }
       }
     }
 
-    // ─ ゴースト ─
+    // ─ ゴースト（シグネチャ差分ゲート） ─
+    const _gSig=game.current&&!game.dropping?`${game.current.pivotC}|${game.current.pivotR}|${game.current.rotation}|${game.current.colors.join('')}|${game.getGhostRow()}`:'';
+    if(_gSig!==this._ghostSig){
+    this._ghostSig=_gSig;
     this._ghostGfx.clear();
     if(game.current&&!game.dropping){
       const ghostR=game.getGhostRow();
@@ -16769,16 +18364,17 @@ class PuyoRenderer {
         const c1=PUYO_COLOR_HEX[game.current.colors[1]];
         this._ghostGfx.lineStyle(2.5,c0,0.7);
         this._ghostGfx.beginFill(c0,0.25);
-        this._ghostGfx.drawCircle(game.current.pivotC*cell+cell/2,(ghostR-1)*cell+cell/2,cell*0.4);
+        this._ghostGfx.drawCircle(game.current.pivotC*cell+cell/2,(ghostR-2)*cell+cell/2,cell*0.4);
         this._ghostGfx.endFill();
-        if(gsr>=1){
+        if(gsr>=2){
           this._ghostGfx.lineStyle(2.5,c1,0.7);
           this._ghostGfx.beginFill(c1,0.25);
-          this._ghostGfx.drawCircle(gsc*cell+cell/2,(gsr-1)*cell+cell/2,cell*0.4);
+          this._ghostGfx.drawCircle(gsc*cell+cell/2,(gsr-2)*cell+cell/2,cell*0.4);
           this._ghostGfx.endFill();
         }
         this._ghostGfx.lineStyle(0);
       }
+    }
     }
 
     // ─ カレントペア ─
@@ -16797,9 +18393,9 @@ class PuyoRenderer {
       }
       const rad = rotDeg * Math.PI / 180;
 
-      if(cur.pivotR>=1){
+      if(cur.pivotR>=2){
         s0.texture=this._getPuyoTex(cur.colors[0],cell);
-        s0.x=cur.pivotC*cell+cell/2; s0.y=(cur.pivotR-1)*cell+cell/2;
+        s0.x=cur.pivotC*cell+cell/2; s0.y=(cur.pivotR-2)*cell+cell/2;
         s0.visible=true; s0.scale.set(1);
       } else { s0.visible=false; }
 
@@ -16905,6 +18501,12 @@ class PuyoRenderer {
 
       if(d._isTetrisBoard){
         if(d.dead){ d._tetrisGfx&&d._tetrisGfx.clear(); continue; }
+        // ── 差分描画: 盤面/現在ピースが変わったフレームのみ再描画 ──
+        const _cpT=d.currentPiece;
+        const _psT=_cpT?(_cpT.x+'|'+Math.round(_cpT.y)+'|'+(((_cpT.rotation||0)%4)+4)%4+'|'+_cpT.type):'';
+        const _chgT=!d._sigInitT||board!==d._sigBT||_psT!==d._sigPT;
+        if(_chgT){
+        d._sigInitT=true;d._sigBT=board;d._sigPT=_psT;
         // テトリス盤面の描画 (全可視行 20行、10列)
         const displayRows=20;
         for(let r2=0;r2<displayRows;r2++)for(let c2=0;c2<10;c2++){const sp2=d._cellSp[r2]&&d._cellSp[r2][c2];if(sp2)sp2.visible=false;}
@@ -17010,6 +18612,7 @@ class PuyoRenderer {
             }
           }
         }
+        } // 差分ゲート終端
         // Puyo opponent chain/combo display
       if(d._isPuyo){
         if(!d._puyoInfoTxt){
@@ -17023,8 +18626,11 @@ class PuyoRenderer {
         if(d._puyoCombo&&d._puyoCombo>=1) info+=(info?' ':'')+`${d._puyoCombo}COMBO`;
         d._puyoInfoTxt.text=info;
       }
-      // テトリス対戦相手のゴミゲージ
+      // テトリス対戦相手のゴミゲージ（差分ゲート）
       if(d._gaugeGfx){
+        const _gSig=(d.ojamaQueue||0)+'|'+(d._bH||0);
+        if(d._gaugeSig!==_gSig){
+        d._gaugeSig=_gSig;
         d._gaugeGfx.clear();
         const oq=d.ojamaQueue||0;
         const gW=Math.floor(6*this._sc);
@@ -17043,37 +18649,46 @@ class PuyoRenderer {
           d._gaugeGfx.drawRect(0,0,gW,gh);
           d._gaugeGfx.endFill();
         }
+        }
       }
     } else {
-      // ぷよぷよ盤面の描画
+      // ぷよぷよ盤面の描画（シグネチャ差分ゲート）
+        const _curSig=d.current?`${d.current.pivotC}|${d.current.pivotR}|${d.current.satC}|${d.current.satR}|${d.current.colors.join('')}`:'';
+        const _chgP=!d._sigInitP||board!==d._sigBP||_curSig!==d._sigPP;
+        if(_chgP){
+        d._sigInitP=true;d._sigBP=board;d._sigPP=_curSig;
         for(let r=0;r<12;r++){
           for(let c=0;c<PUYO_COLS;c++){
-            const color=board?board[r+1]?.[c]??0:0;
+            const color=board?board[r+2]?.[c]??0:0;
             const sp=d._cellSp[r][c];
-            if(color===0){ sp.visible=false; }
-            else if(d._fallAnimCells&&d._fallAnimCells.has(r+1+','+c)){ sp.visible=false; }
-            else { sp.texture=this._getPuyoTex(color,cell); sp.visible=true; sp.scale.set(1); }
+            if(color===0){ if(sp.visible)sp.visible=false; }
+            else if(d._fallAnimCells&&d._fallAnimCells.has(r+2+','+c)){ if(sp.visible)sp.visible=false; }
+            else { const tex=this._getPuyoTex(color,cell); if(sp.texture!==tex)sp.texture=tex; if(!sp.visible)sp.visible=true; sp.scale.set(1); }
           }
         }
         // カレントペア
         const cur=d.current;
         const cs=d._curSp;
         if(cur){
-          if(cur.pivotR>=1){
+          if(cur.pivotR>=2){
             cs[0].texture=this._getPuyoTex(cur.colors[0],cell);
-            cs[0].x=cur.pivotC*cell+cell/2; cs[0].y=(cur.pivotR-1)*cell+cell/2;
+            cs[0].x=cur.pivotC*cell+cell/2; cs[0].y=(cur.pivotR-2)*cell+cell/2;
             cs[0].visible=true;
           } else cs[0].visible=false;
-          if(cur.satR>=1){
+          if(cur.satR>=2){
             cs[1].texture=this._getPuyoTex(cur.colors[1],cell);
-            cs[1].x=cur.satC*cell+cell/2; cs[1].y=(cur.satR-1)*cell+cell/2;
+            cs[1].x=cur.satC*cell+cell/2; cs[1].y=(cur.satR-2)*cell+cell/2;
             cs[1].visible=true;
           } else cs[1].visible=false;
         } else { cs.forEach(s=>s.visible=false); }
+        } // 差分ゲート終端
       }
 
-      // おじゃまゲージ (上から降りる)
+      // おじゃまゲージ (上から降りる)（差分ゲート）
       if(d._gaugeGfx){
+        const _gSig=(d.ojamaQueue||0)+'|'+(d._bH||0);
+        if(d._gaugeSig!==_gSig){
+        d._gaugeSig=_gSig;
         d._gaugeGfx.clear();
         const oq=d.ojamaQueue||0;
         const gW=Math.floor(6*this._sc);
@@ -17091,6 +18706,7 @@ class PuyoRenderer {
           d._gaugeGfx.beginFill(col,0.8);
           d._gaugeGfx.drawRect(0,0,gW,gh);
           d._gaugeGfx.endFill();
+        }
         }
       }
       // 連鎖テキストフェード
@@ -17151,13 +18767,13 @@ class PuyoRenderer {
     }
     if(!this._fallAnimCells) this._fallAnimCells=new Set();
     for(const{fromR,toR,c,color,isOjama}of moves){
-      if(toR<1)continue;
-      const toY=by+(toR-1)*cell+cell/2;
+      if(toR<2)continue;
+      const toY=by+(toR-2)*cell+cell/2;
       const x=bx+c*cell+cell/2;
       // 先に「要不要」的 bail を受けてからキー登録する。
       // 先に add すると anim を作れなかったセルが永久に非表示になる。
       const oj=isOjama||color===6;
-      const fromY=oj?-cell:by-cell*2;
+      const fromY=Math.min(by+(fromR-2)*cell+cell/2, toY-cell*0.5);
       if(fromY>=toY)continue;
       // 落ち先は盤面スプライトを隠し、落下スプライトだけを見せる（二重描画防止）
       this._fallAnimCells.add(`${toR},${c}`);
@@ -17191,10 +18807,10 @@ class PuyoRenderer {
   _onGameOver(board){
     const{_myBX:bx,_myBY:by,_cell:cell}=this;
     // 盤面のぷよをバラバラに飛ばす
-    for(let r=1;r<PUYO_ROWS;r++){
+    for(let r=2;r<PUYO_ROWS;r++){
       for(let c=0;c<PUYO_COLS;c++){
         const color=board[r]?.[c]; if(!color)continue;
-        const px=bx+c*cell+cell/2, py=by+(r-1)*cell+cell/2;
+        const px=bx+c*cell+cell/2, py=by+(r-2)*cell+cell/2;
         const sp=new PIXI.Sprite(this._getPuyoTex(color,cell));
         sp.anchor.set(0.5); sp.x=px; sp.y=py;
         const angle=Math.random()*Math.PI*2;
@@ -17260,8 +18876,8 @@ class PuyoRenderer {
     const d=this.opPuyoData[pid]; if(!d||!d._cont)return;
     const cell=d._cell;
     for(const[r,c]of cells){
-      if(r<1)continue;
-      const px=c*cell+cell/2, py=(r-1)*cell+cell/2;
+      if(r<2)continue;
+      const px=c*cell+cell/2, py=(r-2)*cell+cell/2;
       const color=d.board?.[r]?.[c];
       const col=PUYO_COLOR_HEX[color??0]??0xffffff;
       for(let i=0;i<5;i++){
@@ -17288,15 +18904,15 @@ class PuyoRenderer {
     this._sinkOffset=Math.max(this._sinkOffset||0,4*this._sc);
     // 着地した行の列をスクワッシュアニメに登録
     for(const[r,c]of positions){
-      if(r<1)continue;
+      if(r<2)continue;
       // セルスプライトにスクワッシュを適用
-      const sp=this._cellSp[r-1]?.[c];
-      if(sp) this._squashAnims.push({sp,timer:0,maxTime:20,col:c,row:r-1});
+      const sp=this._cellSp[r-2]?.[c];
+      if(sp) this._squashAnims.push({sp,timer:0,maxTime:20,col:c,row:r-2});
       // 白フラッシュ
       const flash=new PIXI.Graphics();
       const{_myBX:bx,_myBY:by}=this;
       flash.beginFill(0xffffff,0.6); flash.drawCircle(0,0,cell*0.46); flash.endFill();
-      flash.x=bx+c*cell+cell/2; flash.y=by+(r-1)*cell+cell/2;
+      flash.x=bx+c*cell+cell/2; flash.y=by+(r-2)*cell+cell/2;
       this._particleLayer.addChild(flash);
       this._particles.push({gfx:flash,vx:0,vy:0,life:10,maxLife:10});
     }
@@ -17323,33 +18939,33 @@ class PuyoRenderer {
     }
     // ─ パーティクル: 膨らんで消えるぷよ ─
     for(const[r,c]of cells){
-      if(r<1)continue;
-      const px=bx+c*cell+cell/2, py=by+(r-1)*cell+cell/2;
+      if(r<2)continue;
+      const px=bx+c*cell+cell/2, py=by+(r-2)*cell+cell/2;
       const color=PUYO_COLOR_HEX[this.game?.board?.[r]?.[c]??0]??0xffffff;
       const darkColor=PUYO_COLOR_DARK[this.game?.board?.[r]?.[c]??0]??0x444444;
-      // メインぷよ(膨らんで消える)
-      const puyoGfx=new PIXI.Graphics();
-      puyoGfx.beginFill(color,0.9); puyoGfx.drawCircle(0,0,cell*0.42); puyoGfx.endFill();
-      puyoGfx.beginFill(0xffffff,0.5); puyoGfx.drawCircle(-cell*0.13,-cell*0.13,cell*0.18); puyoGfx.endFill();
+      // メインぷよ(膨らんで消える) — プール済みグロースプライト
+      if(!this._fxPool)this._fxPool=[];
+      const puyoGfx=fxPoolAcquire(this._fxPool,'glow',this._particleLayer,color);
       puyoGfx.x=px; puyoGfx.y=py;
-      this._particleLayer.addChild(puyoGfx);
-      this._particles.push({gfx:puyoGfx,vx:0,vy:0,life:16,maxLife:16,isPuyoPop:true,popPhase:0});
+      const _popBase=(cell*0.84)/40; // テクスチャ直径40px基準
+      puyoGfx.scale.set(_popBase);
+      this._particles.push({gfx:puyoGfx,_fxSp:true,_baseScale:_popBase,vx:0,vy:0,life:16,maxLife:16,isPuyoPop:true,popPhase:0});
       // 飛び散る小粒
       for(let i=0;i<8;i++){
         const angle=(i/8)*Math.PI*2+Math.random()*0.4;
         const speed=20+Math.random()*22;
-        const g=new PIXI.Graphics();
-        g.beginFill(color,0.9); g.drawCircle(0,0,3+Math.random()*3); g.endFill();
+        const g=fxPoolAcquire(this._fxPool,'circle',this._particleLayer,color);
+        const _shBase=(2*(3+Math.random()*3))/40;
+        g.width=40*_shBase;g.height=40*_shBase;g.alpha=0.9;
         g.x=px; g.y=py;
-        this._particleLayer.addChild(g);
-        this._particles.push({gfx:g,vx:Math.cos(angle)*speed/60,vy:Math.sin(angle)*speed/60-0.8,life:45,maxLife:45,isShard:true});
+        this._particles.push({gfx:g,_fxSp:true,_baseScale:_shBase,vx:Math.cos(angle)*speed/60,vy:Math.sin(angle)*speed/60-0.8,life:45,maxLife:45,isShard:true});
       }
-      // リング
-      const ring=new PIXI.Graphics();
-      ring.lineStyle(2,0xffffff,0.8); ring.drawCircle(0,0,4);
+      // リング — プール済みリングテクスチャスプライト
+      const ring=fxPoolAcquire(this._fxPool,'ring',this._particleLayer,0xffffff);
       ring.x=px; ring.y=py;
-      this._particleLayer.addChild(ring);
-      this._particles.push({gfx:ring,vx:0,vy:0,life:22,maxLife:22,isRing:true});
+      const _ringBase=8/40;
+      ring.scale.set(_ringBase);
+      this._particles.push({gfx:ring,_fxSp:true,_baseScale:_ringBase,vx:0,vy:0,life:22,maxLife:22,isRing:true});
     }
     // ─ 連鎖テキスト (2連鎖目から) ─
     if(chain>=2){
@@ -17388,10 +19004,10 @@ class PuyoRenderer {
       const cell=d._cell;
       for(let c=0;c<6;c++){
         // 列ごとに上から下にスキャンしてfallを検出
-        for(let r=1;r<12;r++){
+        for(let r=2;r<14;r++){
           if(prevBoard[r]&&prevBoard[r][c]!==0&&data.board[r]&&data.board[r][c]===0){
             // 消えた: pop effect
-            const px=c*cell+cell/2, py=(r-1)*cell+cell/2;
+            const px=c*cell+cell/2, py=(r-2)*cell+cell/2;
             const col=PUYO_COLOR_HEX[prevBoard[r][c]]??0xffffff;
             const g=new PIXI.Graphics();
             g.beginFill(col,0.9); g.drawCircle(0,0,cell*0.35); g.endFill();
@@ -17495,32 +19111,42 @@ class PuyoRenderer {
     });
 
     // パーティクル
+    // 同時数キャップ（超過時は古い粒から解放）
+    if(this._particles.length>240){
+      const ex=this._particles.splice(0,this._particles.length-240);
+      for(const p of ex){
+        if(p._fxSp&&this._fxPool){fxPoolRelease(this._fxPool,p.gfx);}
+        else{try{p.gfx.destroy();}catch(e){}}
+      }
+    }
     this._particles=this._particles.filter(p=>{
       p.life--;
       const ratio=p.life/p.maxLife;
+      const _bs=p._baseScale||1; // スプライト化した粒はテクスチャ基準サイズをbaseScaleで合わせる
       if(p.isRing){
-        p.gfx.scale.set(1+(1-ratio)*4.5);
+        p.gfx.scale.set(_bs*(1+(1-ratio)*4.5));
         p.gfx.alpha=ratio*0.8;
       } else if(p.isPuyoPop){
         // ぷよが膨らんで消える
         const sc=1+Math.sin((1-ratio)*Math.PI)*0.5;
-        p.gfx.scale.set(sc);
+        p.gfx.scale.set(_bs*sc);
         p.gfx.alpha=ratio*ratio;
       } else if(p.isShard){
         p.gfx.x+=p.vx; p.gfx.y+=p.vy; p.vy+=0.22;
         p.gfx.alpha=ratio*0.9;
         p.gfx.rotation+=0.15;
-        p.gfx.scale.set(0.4+ratio*0.6);
+        p.gfx.scale.set(_bs*(0.4+ratio*0.6));
       } else if(p.isTrail){
         p.gfx.alpha*=0.82;
       } else {
         p.gfx.x+=p.vx; p.gfx.y+=p.vy; p.vy+=0.28;
         p.gfx.alpha=ratio*0.85;
-        p.gfx.scale.set(0.3+ratio*0.7);
+        p.gfx.scale.set(_bs*(0.3+ratio*0.7));
       }
       if(p.life<=0||p.gfx.alpha<0.01){
         const cont=p.cont||this._particleLayer;
-        try{cont.removeChild(p.gfx); p.gfx.destroy();}catch(e){}
+        if(p._fxSp&&this._fxPool){if(!this._fxPool)this._fxPool=[];fxPoolRelease(this._fxPool,p.gfx);}
+        else{try{cont.removeChild(p.gfx); p.gfx.destroy();}catch(e){}}
         return false;
       }
       return true;
@@ -17911,7 +19537,7 @@ class PuyoRenderer {
     const d=this.opPuyoData[id];
     if(!d||!d._cont||!d._isTetrisBoard)return;
     // 6ライン以上の攻撃を送った「瞬間」→ 相手自身の盤面でレンズ波紋
-    if((attack||0)>=6){
+    if((attack||0)>=10){
       const cellLocal=d._bW/getGameCols();
       _opRippleLaunch(d,d._cont,d._bW,d._bH,cellLocal,lockX,lockY);
     }
@@ -18095,6 +19721,8 @@ function initPuyoGame(players, bagSeed){
   // Clear stale callbacks from previous renderer to avoid null renderer access
   _puyoOnPop=null; _puyoOnFall=null; _puyoOnLock=null; _puyoOnSpawn=null; _puyoOnGameOver=null; _puyoOnHardDrop=null; _puyoOnLockTimer=null;
   puyoGameState=new PuyoGame(bagSeed);
+  // puyotetMode: 火力レートをpuyoPowerMultと同期（クライアントの相殺計算と送信量を一致させる）
+  puyoGameState.garbageRate=(roomSettings&&roomSettings.puyoPowerMult!==undefined)?parseFloat(roomSettings.puyoPowerMult)||1.0:1.0;
   const puyoRenderer=new PuyoRenderer(gameApp, players, puyoGameState);
   renderer=puyoRenderer;
   showDpad(false); // Puyo uses swipe, hide dpad
@@ -18287,9 +19915,23 @@ function applySettingsToUI(){
   qge('quality-select',settings.quality);
   qgt('quality-val',settings.quality==='minimum'?'MINIMUM':settings.quality==='ultra'?'ULTRA':settings.quality.toUpperCase());
   qge('particles-select',settings.particles);
+  {
+    const pa=settings.particleAmount??100;
+    const pe=gi('particle-amount');if(pe)pe.value=pa;
+    qgt('particle-amount-val',pa+'%');
+  }
   qge('shake-select',settings.shake);
   qge('error-banner-select',settings.errorBanner!==undefined?settings.errorBanner:'on');
   qge('qp-depth-bg-select',settings.qpDepthBg?'on':'off');
+  qge('bloom-select',settings.bloom||'off');
+  qge('opt-board-draw',settings.optBoardDraw?'on':'off');
+  qge('opt-next-hold',settings.optNextHold?'on':'off');
+  qge('opt-opponent-half',settings.optOpponentHalf?'on':'off');
+  qge('opt-live-half',settings.optLiveHalf?'on':'off');
+  qge('opt-bloom-half',settings.optBloomHalf?'on':'off');
+  qge('opt-star-sprites',settings.optStarSprites?'on':'off');
+  syncFxSettings();
+  qge('qp-bg-bots',settings.qpBgBots!==false?'on':'off');
   const si=settings.shakeIntensity??100;
   qge('shake-intensity',si);qgt('shake-intensity-val',si+'%');
   const shs=settings.shakeSpeed??100;
